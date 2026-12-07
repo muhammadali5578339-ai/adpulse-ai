@@ -1,20 +1,31 @@
 {
   "name": "adpulse-ai",
   "version": "1.0.0",
-  "description": "AdPulse AI - Dropshipping Sales & Ad Command Center",
+  "description": "AdPulse AI - Winning Products, Ad Spy, Script + Voice & Auto-Kill Backend Server",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "keywords": [
+    "shopify",
+    "tiktok-ads",
+    "meta-ads",
+    "dropshipping",
+    "adpulse-ai",
+    "auto-kill"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "axios": "^1.7.9",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.1"
   },
   "engines": {
-    "node": "20.x"
-  },
-  "dependencies": {
-    "axios": "^1.7.7",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.7.0"
+    "node": ">=18.0.0"
   }
 }
