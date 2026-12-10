@@ -3338,3 +3338,4 @@ app.post('/api/creative/script-and-voice', async (req, res) => {
     return res.status(500).json({ error: 'Failed to generate script or voiceover' });
   }
 });
+module.exports = app;
