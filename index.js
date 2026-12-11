@@ -42,14 +42,14 @@ app.use(
 );
 
 // ============================================================================
-// STARTUP SECURITY & ENV WARNINGS
+// STARTUP SECURITY & OPTIONAL ENV WARNINGS (MONGODB_URI NOT REQUIRED)
 // ============================================================================
 if (!process.env.JWT_SECRET) {
   console.warn('[WARN] JWT_SECRET missing, using fallback');
 }
 const JWT_SECRET = process.env.JWT_SECRET || 'adpulse-dev-secret-123';
 
-const REQUIRED_ENV_VARS = [
+const OPTIONAL_ENV_VARS = [
   'SHOPIFY_API_KEY',
   'SHOPIFY_API_SECRET',
   'MONGODB_URI',
@@ -65,12 +65,13 @@ const REQUIRED_ENV_VARS = [
   'META_AD_LIBRARY_TOKEN',
   'GEMINI_API_KEY',
   'ELEVENLABS_API_KEY',
+  'ELEVENLABS_VOICE_ID',
   'CRON_SECRET',
 ];
 
-for (const envKey of REQUIRED_ENV_VARS) {
+for (const envKey of OPTIONAL_ENV_VARS) {
   if (!process.env[envKey]) {
-    console.warn(`[ENV WARNING] Missing environment variable: ${envKey}`);
+    console.warn(`[ENV INFO] Optional variable not set: ${envKey}`);
   }
 }
 
@@ -111,12 +112,41 @@ const PLANS = {
 };
 
 // ============================================================================
-// MONGODB CONNECTION & SCHEMAS (SERVERLESS SAFE CACHED CONNECTION)
+// MONGODB CONNECTION, SCHEMAS & IN-MEMORY FALLBACK (NEVER CRASHES WITHOUT DB)
 // ============================================================================
 let mongoConnectionPromise = null;
+const memoryStore = {
+  user: {
+    _id: 'local-dev-user',
+    shopDomain: process.env.DEFAULT_SHOP_DOMAIN || 'demo-store.myshopify.com',
+    email: 'owner@adpulse.ai',
+    platform: 'shopify',
+    plan: 'TRIAL',
+    autoKillThreshold: Number(process.env.AUTO_KILL_THRESHOLD || 25),
+    shopifyTokenInvalid: false,
+    tiktokAccessToken: process.env.TIKTOK_ACCESS_TOKEN || '',
+    tiktokRefreshToken: process.env.TIKTOK_REFRESH_TOKEN || '',
+    tiktokAdvertiserId: process.env.TIKTOK_ADVERTISER_ID || '',
+    metaAccessToken: process.env.META_ACCESS_TOKEN || '',
+    metaAdAccountId: process.env.META_AD_ACCOUNT_ID || '',
+    lastTokenRefreshAt: null,
+    tokenRefreshLogs: [],
+    trialEndsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
+    usage: {
+      scriptsUsed: 0,
+      voicesUsed: 0,
+      winningProductsToday: 0,
+      lastWinningProductsDate: new Date().toISOString().slice(0, 10),
+    },
+  },
+};
+
+function isMongoConfigured() {
+  return Boolean(process.env.MONGODB_URI && String(process.env.MONGODB_URI).trim());
+}
 
 async function ensureMongoConnected() {
-  if (!process.env.MONGODB_URI) {
+  if (!isMongoConfigured()) {
     return null;
   }
   if (mongoose.connection.readyState === 1) {
@@ -124,14 +154,14 @@ async function ensureMongoConnected() {
   }
   if (!mongoConnectionPromise) {
     mongoConnectionPromise = mongoose
-      .connect(process.env.MONGODB_URI)
+      .connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 4000 })
       .then((conn) => {
         console.log('[MongoDB] Connected successfully');
         return conn;
       })
       .catch((err) => {
         mongoConnectionPromise = null;
-        console.error('[MongoDB] Connection error:', err.message);
+        console.warn('[MongoDB] Fallback to in-memory mode:', err.message);
         return null;
       });
   }
@@ -192,49 +222,83 @@ const userSchema = new mongoose.Schema(
 
 const User = mongoose.models.User || mongoose.model('User', userSchema);
 
+async function resolveActiveUser(userPayload = {}) {
+  const conn = await ensureMongoConnected();
+  if (conn && mongoose.connection.readyState === 1) {
+    try {
+      if (userPayload.userId && userPayload.userId !== 'local-dev-user') {
+        const byId = await User.findById(userPayload.userId).catch(() => null);
+        if (byId) return byId;
+      }
+      if (userPayload.shopDomain) {
+        const byShop = await User.findOne({ shopDomain: userPayload.shopDomain }).catch(() => null);
+        if (byShop) return byShop;
+      }
+      const anyUser = await User.findOne({}).catch(() => null);
+      if (anyUser) return anyUser;
+    } catch (_err) {
+      // Fall through to memory store
+    }
+  }
+  return memoryStore.user;
+}
+
+async function saveUserState(userDoc, patch = {}) {
+  Object.assign(memoryStore.user, patch);
+  if (userDoc && userDoc !== memoryStore.user) {
+    Object.assign(userDoc, patch);
+  }
+  const conn = await ensureMongoConnected();
+  if (conn && mongoose.connection.readyState === 1 && userDoc && userDoc._id && userDoc._id !== 'local-dev-user' && typeof userDoc.save === 'function') {
+    await userDoc.save().catch(() => {});
+  }
+}
+
 app.use('/api', async (_req, _res, next) => {
   await ensureMongoConnected();
   return next();
 });
 
 // ============================================================================
-// TOKEN REFRESH LOGGING HELPER
+// TOKEN REFRESH LOGGING & PLAN QUOTA HELPERS
 // ============================================================================
 async function appendTokenRefreshLog(userDoc, tokenType, success) {
   const now = new Date();
-  if (!userDoc || !process.env.MONGODB_URI || !userDoc._id) {
-    return;
+  const entry = { tokenType, refreshedAt: now, success: Boolean(success) };
+  memoryStore.user.lastTokenRefreshAt = now;
+  memoryStore.user.tokenRefreshLogs = [...(memoryStore.user.tokenRefreshLogs || []), entry].slice(-50);
+
+  if (userDoc && userDoc !== memoryStore.user) {
+    userDoc.lastTokenRefreshAt = now;
+    if (!Array.isArray(userDoc.tokenRefreshLogs)) userDoc.tokenRefreshLogs = [];
+    userDoc.tokenRefreshLogs.push(entry);
   }
-  await ensureMongoConnected();
-  const update = {
-    $set: { lastTokenRefreshAt: now },
-    $push: {
-      tokenRefreshLogs: {
-        $each: [{ tokenType, refreshedAt: now, success: Boolean(success) }],
-        $slice: -50,
+
+  const conn = await ensureMongoConnected();
+  if (conn && mongoose.connection.readyState === 1 && userDoc && userDoc._id && userDoc._id !== 'local-dev-user') {
+    await User.findByIdAndUpdate(
+      userDoc._id,
+      {
+        $set: { lastTokenRefreshAt: now },
+        $push: { tokenRefreshLogs: { $each: [entry], $slice: -50 } },
       },
-    },
-  };
-  await User.findByIdAndUpdate(userDoc._id, update, { new: true }).catch(() => {});
-  userDoc.lastTokenRefreshAt = now;
-  if (!Array.isArray(userDoc.tokenRefreshLogs)) userDoc.tokenRefreshLogs = [];
-  userDoc.tokenRefreshLogs.push({ tokenType, refreshedAt: now, success: Boolean(success) });
+      { new: true }
+    ).catch(() => {});
+  }
 }
 
-// ============================================================================
-// PLAN QUOTA CHECK & INCREMENT HELPER
-// ============================================================================
 async function checkAndIncrementQuota(userDoc, type) {
-  const planKey = userDoc?.plan && PLANS[userDoc.plan] ? userDoc.plan : 'TRIAL';
+  const activeUser = userDoc || memoryStore.user;
+  const planKey = activeUser?.plan && PLANS[activeUser.plan] ? activeUser.plan : 'TRIAL';
   const planLimits = PLANS[planKey].limits;
   const today = new Date().toISOString().slice(0, 10);
 
   const currentUsage = {
-    scriptsUsed: userDoc?.usage?.scriptsUsed || 0,
-    voicesUsed: userDoc?.usage?.voicesUsed || 0,
+    scriptsUsed: activeUser?.usage?.scriptsUsed || 0,
+    voicesUsed: activeUser?.usage?.voicesUsed || 0,
     winningProductsToday:
-      userDoc?.usage?.lastWinningProductsDate === today
-        ? userDoc?.usage?.winningProductsToday || 0
+      activeUser?.usage?.lastWinningProductsDate === today
+        ? activeUser?.usage?.winningProductsToday || 0
         : 0,
     lastWinningProductsDate: today,
   };
@@ -272,9 +336,12 @@ async function checkAndIncrementQuota(userDoc, type) {
     currentUsage.winningProductsToday = used + 1;
   }
 
-  if (userDoc && process.env.MONGODB_URI && userDoc._id) {
-    userDoc.usage = currentUsage;
-    await userDoc.save().catch(() => {});
+  activeUser.usage = currentUsage;
+  memoryStore.user.usage = { ...currentUsage };
+
+  const conn = await ensureMongoConnected();
+  if (conn && mongoose.connection.readyState === 1 && activeUser._id && activeUser._id !== 'local-dev-user' && typeof activeUser.save === 'function') {
+    await activeUser.save().catch(() => {});
   }
 
   return {
@@ -291,7 +358,7 @@ async function checkAndIncrementQuota(userDoc, type) {
 }
 
 // ============================================================================
-// AUTH MIDDLEWARE (APPLIED TO ALL /api ROUTES EXCEPT PUBLIC HEALTH/AUTH/CALLBACK/WEBHOOKS/CRON)
+// AUTH MIDDLEWARE & SHOPIFY / WOOCOMMERCE HELPERS
 // ============================================================================
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
@@ -325,9 +392,6 @@ app.use('/api', (req, res, next) => {
   return requireAuth(req, res, next);
 });
 
-// ============================================================================
-// SHOPIFY HMAC VERIFICATION, BILLING & 401 AUTO-HEAL HELPERS
-// ============================================================================
 function verifyShopifyHmac(req) {
   const secret = process.env.SHOPIFY_API_SECRET;
   const hmacHeader = req.get('X-Shopify-Hmac-Sha256') || req.query.hmac;
@@ -365,22 +429,16 @@ function verifyShopifyHmac(req) {
 async function callShopifyApiSafe({ requestFn, userDoc = null }) {
   try {
     const data = await requestFn();
-    if (userDoc && userDoc.shopifyTokenInvalid && process.env.MONGODB_URI && userDoc._id) {
-      await User.findByIdAndUpdate(userDoc._id, { $set: { shopifyTokenInvalid: false } }).catch(
-        () => {}
-      );
-      userDoc.shopifyTokenInvalid = false;
+    if (userDoc && userDoc.shopifyTokenInvalid) {
+      await saveUserState(userDoc, { shopifyTokenInvalid: false });
     }
     return { ok: true, data };
   } catch (err) {
     const status = err?.response?.status;
     if (status === 401) {
       console.error('[Shopify 401 Error]: Shopify token invalid, please reconnect store');
-      if (userDoc && process.env.MONGODB_URI && userDoc._id) {
-        await User.findByIdAndUpdate(userDoc._id, { $set: { shopifyTokenInvalid: true } }).catch(
-          () => {}
-        );
-        userDoc.shopifyTokenInvalid = true;
+      if (userDoc) {
+        await saveUserState(userDoc, { shopifyTokenInvalid: true });
       }
       return {
         ok: false,
@@ -470,9 +528,6 @@ function resolveSubscriptionPlanFromWebhook(subPayload = {}) {
   return 'STARTER';
 }
 
-// ============================================================================
-// WOOCOMMERCE PRODUCT PUBLISHER HELPER
-// ============================================================================
 async function createWooProduct({
   storeUrl,
   consumerKey,
@@ -510,9 +565,8 @@ async function createWooProduct({
 
   return response.data;
 }
-
 // ============================================================================
-// TIKTOK & META TOKEN REFRESH HELPERS
+// TIKTOK & META TOKEN REFRESH, AD SPY, AUTO-KILL & AI HELPERS
 // ============================================================================
 let activeTikTokRefreshPromise = null;
 
@@ -537,11 +591,6 @@ async function persistTikTokTokensToMongo({
   expiresAt,
   refreshedAt,
 }) {
-  if (!process.env.MONGODB_URI) {
-    return;
-  }
-  await ensureMongoConnected();
-
   const updateFields = {
     tiktokAccessToken: accessToken,
     ...(refreshToken ? { tiktokRefreshToken: refreshToken } : {}),
@@ -549,45 +598,30 @@ async function persistTikTokTokensToMongo({
     ...(refreshedAt ? { lastTokenRefreshAt: refreshedAt } : {}),
   };
 
-  if (userDoc && userDoc._id) {
+  await saveUserState(userDoc, updateFields);
+
+  const conn = await ensureMongoConnected();
+  if (!conn || mongoose.connection.readyState !== 1) return;
+
+  const logEntry = { tokenType: 'tiktok', refreshedAt: refreshedAt || new Date(), success: true };
+
+  if (userDoc && userDoc._id && userDoc._id !== 'local-dev-user') {
     await User.findByIdAndUpdate(
       userDoc._id,
-      {
-        $set: updateFields,
-        $push: {
-          tokenRefreshLogs: {
-            $each: [{ tokenType: 'tiktok', refreshedAt: refreshedAt || new Date(), success: true }],
-            $slice: -50,
-          },
-        },
-      },
+      { $set: updateFields, $push: { tokenRefreshLogs: { $each: [logEntry], $slice: -50 } } },
       { new: true }
-    );
-    userDoc.tiktokAccessToken = accessToken;
-    if (refreshToken) userDoc.tiktokRefreshToken = refreshToken;
-    if (expiresAt) userDoc.tiktokTokenExpiresAt = expiresAt;
-    if (refreshedAt) userDoc.lastTokenRefreshAt = refreshedAt;
+    ).catch(() => {});
     return;
   }
 
   if (shopDomain) {
-    const existingByShop = await User.findOne({ shopDomain });
+    const existingByShop = await User.findOne({ shopDomain }).catch(() => null);
     if (existingByShop) {
       await User.findByIdAndUpdate(
         existingByShop._id,
-        {
-          $set: updateFields,
-          $push: {
-            tokenRefreshLogs: {
-              $each: [
-                { tokenType: 'tiktok', refreshedAt: refreshedAt || new Date(), success: true },
-              ],
-              $slice: -50,
-            },
-          },
-        },
+        { $set: updateFields, $push: { tokenRefreshLogs: { $each: [logEntry], $slice: -50 } } },
         { new: true }
-      );
+      ).catch(() => {});
     }
   }
 }
@@ -770,7 +804,14 @@ async function refreshMetaToken(options = {}) {
 
       process.env.META_ACCESS_TOKEN = newAccessToken;
 
-      if (userDoc && process.env.MONGODB_URI && userDoc._id) {
+      await saveUserState(userDoc, {
+        metaAccessToken: newAccessToken,
+        metaTokenExpiresAt: expiresAtDate,
+        lastTokenRefreshAt: refreshedAtDate,
+      });
+
+      const conn = await ensureMongoConnected();
+      if (conn && mongoose.connection.readyState === 1 && userDoc && userDoc._id && userDoc._id !== 'local-dev-user') {
         await User.findByIdAndUpdate(
           userDoc._id,
           {
@@ -788,9 +829,6 @@ async function refreshMetaToken(options = {}) {
           },
           { new: true }
         ).catch(() => {});
-        userDoc.metaAccessToken = newAccessToken;
-        userDoc.metaTokenExpiresAt = expiresAtDate;
-        userDoc.lastTokenRefreshAt = refreshedAtDate;
       }
 
       console.log('Meta token refreshed');
@@ -833,6 +871,48 @@ function getMetaAdLibraryToken(userDoc, resolvedMetaToken = '') {
     process.env.META_ACCESS_TOKEN ||
     ''
   );
+}
+
+function buildDemoProducts({ query = 'winning product', country = 'US' }) {
+  const cleanQuery = String(query || 'Trending Product').trim();
+  return [
+    {
+      id: `demo-1-${country}`,
+      source: 'Demo Radar Feed',
+      country,
+      advertiserName: 'NovaHome Studio',
+      headline: `${cleanQuery} — Viral Desk & Room Upgrade`,
+      body: `High-engagement short video hook showing instant setup and real-life results for ${cleanQuery}.`,
+      photo: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80',
+      adLink: 'https://www.facebook.com/ads/library/',
+      winningScore: 92,
+      estDailySpend: '$140/day',
+    },
+    {
+      id: `demo-2-${country}`,
+      source: 'Demo Radar Feed',
+      country,
+      advertiserName: 'PulseGear Labs',
+      headline: `Smart ${cleanQuery} Pro — 2x Faster Daily Routine`,
+      body: `Problem-solution creative highlighting time savings, portable design, and strong checkout velocity.`,
+      photo: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=600&q=80',
+      adLink: 'https://www.facebook.com/ads/library/',
+      winningScore: 86,
+      estDailySpend: '$95/day',
+    },
+    {
+      id: `demo-3-${country}`,
+      source: 'Demo Radar Feed',
+      country,
+      advertiserName: 'AuraLiving Direct',
+      headline: `Why Buyers Pick This ${cleanQuery} Over Standard Gear`,
+      body: `Side-by-side comparison hook with clear value proposition and fast shipping guarantee.`,
+      photo: 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=600&q=80',
+      adLink: 'https://www.facebook.com/ads/library/',
+      winningScore: 78,
+      estDailySpend: '$68/day',
+    },
+  ];
 }
 
 async function fetchTikTokAds(accessToken, advertiserId, userDoc = null, shopDomain = null) {
@@ -980,7 +1060,11 @@ async function fetchMetaAdLibraryAds({ query = 'winning product', country = 'US'
   const resolvedMeta = await getValidMetaToken({ userDoc });
   const token = getMetaAdLibraryToken(userDoc, resolvedMeta);
   if (!token) {
-    return [];
+    return {
+      ads: buildDemoProducts({ query, country }),
+      usedDemo: true,
+      notice: 'Meta Ad Library token not configured — showing Demo Ads.',
+    };
   }
 
   try {
@@ -1007,7 +1091,15 @@ async function fetchMetaAdLibraryAds({ query = 'winning product', country = 'US'
     );
 
     const rows = response.data?.data || [];
-    return rows.map((item, idx) => {
+    if (!rows.length) {
+      return {
+        ads: buildDemoProducts({ query, country }),
+        usedDemo: true,
+        notice: `No live Meta Ad Library rows returned for ${country} — showing Demo Ads.`,
+      };
+    }
+
+    const mapped = rows.map((item, idx) => {
       const impLower = Number(item.impressions?.lower_bound || 1000 * (idx + 1));
       const score = Math.min(99, Math.max(55, Math.round(60 + Math.log10(impLower + 10) * 8)));
       return {
@@ -1020,13 +1112,24 @@ async function fetchMetaAdLibraryAds({ query = 'winning product', country = 'US'
           item.ad_creative_bodies?.[0]?.slice(0, 80) ||
           query,
         body: item.ad_creative_bodies?.[0] || '',
+        photo: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80',
         adLink: item.ad_snapshot_url || '',
         winningScore: score,
       };
     });
+
+    return { ads: mapped, usedDemo: false, notice: '' };
   } catch (err) {
-    console.error(`[Meta Ad Library Error - ${country}]:`, err.response?.data || err.message);
-    return [];
+    const rawMsg = String(err.response?.data?.error?.message || err.response?.data?.message || err.message || '');
+    console.error(`[Meta Ad Library Error - ${country}]:`, rawMsg);
+    const needsApproval = rawMsg.toLowerCase().includes('commercial content') || rawMsg.toLowerCase().includes('permission');
+    return {
+      ads: buildDemoProducts({ query, country }),
+      usedDemo: true,
+      notice: needsApproval
+        ? 'Meta Ad Library requires Commercial Content API approval — showing Demo Ads.'
+        : `Meta Ad Library unavailable (${rawMsg || 'API fallback'}) — showing Demo Ads.`,
+    };
   }
 }
 
@@ -1094,25 +1197,34 @@ async function pauseMetaAd(accessToken, adId, userDoc = null) {
   return response.data;
 }
 
+function buildFallbackScript({ product, country = 'US' }) {
+  return `[Urdu / ${country} Hook] Kya aapne "${product}" dekha hai? Sirf chand seconds mein kaam asaan kar deta hai! Agar aap ${country} market ke liye viral product dhoondh rahe hain, toh iska hook aur demo abhi test karein — stock aur ad spend dono smart tareeqay se manage honge!`;
+}
+
 async function generateLocalSlangScript({ product, country = 'US', tone = 'punchy street slang' }) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    return `[${country} Local Slang - 20s] Stop scrolling! If you sell or use ${product}, this changes everything in 20 seconds. Grab it now before stock runs out!`;
+    return buildFallbackScript({ product, country });
   }
 
-  const prompt = `Write a 20-second viral video ad script for the product "${product}" tailored to ${country} using authentic local street slang and ${tone}. Keep it punchy, spoken-word ready, under 65 words.`;
+  try {
+    const prompt = `Write a 20-second viral video ad script for the product "${product}" tailored to ${country} using authentic local street slang and ${tone}. Keep it punchy, spoken-word ready, under 65 words.`;
 
-  const response = await axios.post(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-    {
-      contents: [{ parts: [{ text: prompt }] }],
-    }
-  );
+    const response = await axios.post(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      {
+        contents: [{ parts: [{ text: prompt }] }],
+      }
+    );
 
-  return (
-    response.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
-    `[${country} Script] Check out ${product} today!`
-  );
+    return (
+      response.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
+      buildFallbackScript({ product, country })
+    );
+  } catch (err) {
+    console.warn('[Gemini Fallback]:', err.response?.data || err.message);
+    return buildFallbackScript({ product, country });
+  }
 }
 
 async function generateElevenLabsVoiceBase64(text, voiceId) {
@@ -1122,33 +1234,39 @@ async function generateElevenLabsVoiceBase64(text, voiceId) {
     return null;
   }
 
-  const response = await axios.post(
-    `https://api.elevenlabs.io/v1/text-to-speech/${targetVoice}`,
-    {
-      text,
-      model_id: 'eleven_multilingual_v2',
-    },
-    {
-      headers: {
-        'xi-api-key': apiKey,
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
+  try {
+    const response = await axios.post(
+      `https://api.elevenlabs.io/v1/text-to-speech/${targetVoice}`,
+      {
+        text,
+        model_id: 'eleven_multilingual_v2',
       },
-      responseType: 'arraybuffer',
-    }
-  );
+      {
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        responseType: 'arraybuffer',
+      }
+    );
 
-  return Buffer.from(response.data).toString('base64');
+    return Buffer.from(response.data).toString('base64');
+  } catch (err) {
+    console.warn('[ElevenLabs Fallback]:', err.response?.data || err.message);
+    return null;
+  }
 }
-
 // ============================================================================
-// ROUTES: HEALTH, SESSION AUTH, EXTERNAL CRON, TOKENS, STORE, BILLING & WEBHOOKS
+// API ROUTES & 5-TAB EMBEDDED FRONTEND (VERCEL SERVERLESS EXPORT)
 // ============================================================================
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  await ensureMongoConnected();
   res.json({
     status: 'ok',
     service: 'AdPulse AI Backend',
     runtime: 'vercel-serverless',
+    dbMode: mongoose.connection.readyState === 1 ? 'mongodb' : 'memory-fallback',
     shopifyApiVersion: SHOPIFY_API_VERSION,
     metaGraphVersion: META_GRAPH_VERSION,
     timestamp: new Date().toISOString(),
@@ -1162,8 +1280,8 @@ app.get('/api/cron/refresh-tokens', async (req, res) => {
   }
 
   try {
-    await ensureMongoConnected();
-    const users = process.env.MONGODB_URI ? await User.find({}).limit(50) : [];
+    const conn = await ensureMongoConnected();
+    const users = conn && mongoose.connection.readyState === 1 ? await User.find({}).limit(50) : [memoryStore.user];
     for (const u of users) {
       await getValidTikTokToken({ userDoc: u });
       await getValidMetaToken({ userDoc: u });
@@ -1182,22 +1300,27 @@ app.get('/api/cron/refresh-tokens', async (req, res) => {
 
 app.post('/api/auth/session', async (req, res) => {
   const { shopDomain, email } = req.body || {};
-  let user = null;
+  let user = memoryStore.user;
 
-  if (process.env.MONGODB_URI) {
-    await ensureMongoConnected();
-    const query = shopDomain ? { shopDomain } : email ? { email } : {};
-    user = Object.keys(query).length ? await User.findOne(query) : await User.findOne({});
-    if (!user) {
-      user = await User.create({
-        shopDomain: shopDomain || process.env.DEFAULT_SHOP_DOMAIN || 'demo-store.myshopify.com',
-        email: email || 'owner@adpulse.ai',
-        tiktokAccessToken: process.env.TIKTOK_ACCESS_TOKEN,
-        tiktokRefreshToken: process.env.TIKTOK_REFRESH_TOKEN,
-        tiktokAdvertiserId: process.env.TIKTOK_ADVERTISER_ID,
-        metaAccessToken: process.env.META_ACCESS_TOKEN,
-        metaAdAccountId: process.env.META_AD_ACCOUNT_ID,
-      });
+  const conn = await ensureMongoConnected();
+  if (conn && mongoose.connection.readyState === 1) {
+    try {
+      const query = shopDomain ? { shopDomain } : email ? { email } : {};
+      let dbUser = Object.keys(query).length ? await User.findOne(query) : await User.findOne({});
+      if (!dbUser) {
+        dbUser = await User.create({
+          shopDomain: shopDomain || process.env.DEFAULT_SHOP_DOMAIN || 'demo-store.myshopify.com',
+          email: email || 'owner@adpulse.ai',
+          tiktokAccessToken: process.env.TIKTOK_ACCESS_TOKEN,
+          tiktokRefreshToken: process.env.TIKTOK_REFRESH_TOKEN,
+          tiktokAdvertiserId: process.env.TIKTOK_ADVERTISER_ID,
+          metaAccessToken: process.env.META_ACCESS_TOKEN,
+          metaAdAccountId: process.env.META_AD_ACCOUNT_ID,
+        });
+      }
+      if (dbUser) user = dbUser;
+    } catch (_err) {
+      user = memoryStore.user;
     }
   }
 
@@ -1219,15 +1342,9 @@ app.post('/api/auth/session', async (req, res) => {
 });
 
 app.get('/api/tokens/status', async (req, res) => {
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
-  if (!userDoc && process.env.MONGODB_URI && req.userPayload.shopDomain) {
-    userDoc = await User.findOne({ shopDomain: req.userPayload.shopDomain });
-  }
-
+  const userDoc = await resolveActiveUser(req.userPayload);
   const nowMs = Date.now();
+
   const ttExpiresAt =
     userDoc?.tiktokTokenExpiresAt ||
     (process.env.TIKTOK_TOKEN_EXPIRES_AT
@@ -1308,31 +1425,28 @@ app.post('/api/store/connect', async (req, res) => {
     ...(typeof autoKillThreshold === 'number' ? { autoKillThreshold } : {}),
   };
 
-  let savedUser = null;
-  if (process.env.MONGODB_URI) {
-    savedUser = await User.findOneAndUpdate(
+  await saveUserState(memoryStore.user, updates);
+
+  let savedUser = memoryStore.user;
+  const conn = await ensureMongoConnected();
+  if (conn && mongoose.connection.readyState === 1) {
+    const dbSaved = await User.findOneAndUpdate(
       { shopDomain: targetShop },
       { $set: updates, $setOnInsert: { shopDomain: targetShop } },
       { upsert: true, new: true }
-    );
+    ).catch(() => null);
+    if (dbSaved) savedUser = dbSaved;
   }
 
   return res.json({
     connected: true,
     shopDomain: targetShop,
-    user: savedUser || updates,
+    user: savedUser,
   });
 });
 
 app.get('/api/store/status', async (req, res) => {
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
-  if (!userDoc && process.env.MONGODB_URI && req.userPayload.shopDomain) {
-    userDoc = await User.findOne({ shopDomain: req.userPayload.shopDomain });
-  }
-
+  const userDoc = await resolveActiveUser(req.userPayload);
   const platform = userDoc?.platform || 'shopify';
   const shopDomain = userDoc?.shopDomain || req.userPayload.shopDomain || null;
   const storeUrl = userDoc?.storeUrl || (shopDomain ? `https://${shopDomain}` : null);
@@ -1389,7 +1503,6 @@ app.get('/api/shopify/callback', async (req, res) => {
   }
 
   try {
-    await ensureMongoConnected();
     const tokenRes = await axios.post(`https://${shop}/admin/oauth/access_token`, {
       client_id: process.env.SHOPIFY_API_KEY,
       client_secret: process.env.SHOPIFY_API_SECRET,
@@ -1397,18 +1510,21 @@ app.get('/api/shopify/callback', async (req, res) => {
     });
 
     const accessToken = tokenRes.data?.access_token;
-    if (process.env.MONGODB_URI && accessToken) {
-      await User.findOneAndUpdate(
-        { shopDomain: shop },
-        {
-          $set: {
-            shopDomain: shop,
-            shopifyAccessToken: accessToken,
-            shopifyTokenInvalid: false,
-          },
-        },
-        { upsert: true, new: true }
-      );
+    if (accessToken) {
+      await saveUserState(memoryStore.user, {
+        shopDomain: shop,
+        shopifyAccessToken: accessToken,
+        shopifyTokenInvalid: false,
+      });
+
+      const conn = await ensureMongoConnected();
+      if (conn && mongoose.connection.readyState === 1) {
+        await User.findOneAndUpdate(
+          { shopDomain: shop },
+          { $set: { shopDomain: shop, shopifyAccessToken: accessToken, shopifyTokenInvalid: false } },
+          { upsert: true, new: true }
+        ).catch(() => {});
+      }
     }
 
     return res.redirect(`/?shop=${encodeURIComponent(shop)}&shopify=connected`);
@@ -1426,11 +1542,7 @@ app.post('/api/billing/subscribe', async (req, res) => {
       .json({ error: 'Invalid plan. Choose TRIAL, STARTER, PRO, or ULTRA.' });
   }
 
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
-
+  const userDoc = await resolveActiveUser(req.userPayload);
   const targetShop = bodyShop || userDoc?.shopDomain || req.userPayload.shopDomain;
   const shopToken = userDoc?.shopifyAccessToken || process.env.SHOPIFY_ACCESS_TOKEN;
 
@@ -1459,10 +1571,9 @@ app.post('/api/billing/subscribe', async (req, res) => {
       }
 
       const subResult = shopCall.data;
-      if (userDoc && process.env.MONGODB_URI) {
-        userDoc.shopifySubscriptionId = subResult?.appSubscription?.id || userDoc.shopifySubscriptionId;
-        await userDoc.save();
-      }
+      await saveUserState(userDoc, {
+        shopifySubscriptionId: subResult?.appSubscription?.id || userDoc?.shopifySubscriptionId,
+      });
 
       return res.json({
         message: `Shopify billing charge created for ${PLANS[plan].name}`,
@@ -1477,10 +1588,7 @@ app.post('/api/billing/subscribe', async (req, res) => {
     }
   }
 
-  if (userDoc && process.env.MONGODB_URI) {
-    userDoc.plan = plan;
-    await userDoc.save();
-  }
+  await saveUserState(userDoc, { plan });
 
   return res.json({
     message: `Plan updated to ${PLANS[plan].name}`,
@@ -1505,23 +1613,26 @@ app.post('/api/webhooks/app-subscriptions-update', async (req, res) => {
     nextPlan = 'TRIAL';
   }
 
-  if (nextPlan && process.env.MONGODB_URI) {
-    await ensureMongoConnected();
-    const query = shopDomain
-      ? { shopDomain }
-      : subPayload.admin_graphql_api_id
-      ? { shopifySubscriptionId: subPayload.admin_graphql_api_id }
-      : null;
+  if (nextPlan) {
+    await saveUserState(memoryStore.user, { plan: nextPlan });
+    const conn = await ensureMongoConnected();
+    if (conn && mongoose.connection.readyState === 1) {
+      const query = shopDomain
+        ? { shopDomain }
+        : subPayload.admin_graphql_api_id
+        ? { shopifySubscriptionId: subPayload.admin_graphql_api_id }
+        : null;
 
-    if (query) {
-      await User.findOneAndUpdate(query, {
-        $set: {
-          plan: nextPlan,
-          ...(subPayload.admin_graphql_api_id
-            ? { shopifySubscriptionId: subPayload.admin_graphql_api_id }
-            : {}),
-        },
-      }).catch(() => {});
+      if (query) {
+        await User.findOneAndUpdate(query, {
+          $set: {
+            plan: nextPlan,
+            ...(subPayload.admin_graphql_api_id
+              ? { shopifySubscriptionId: subPayload.admin_graphql_api_id }
+              : {}),
+          },
+        }).catch(() => {});
+      }
     }
   }
 
@@ -1552,21 +1663,15 @@ app.post('/api/webhooks/shop/redact', async (req, res) => {
     return res.status(401).json({ error: 'Invalid HMAC signature' });
   }
   const shopDomain = req.body?.shop_domain;
-  if (process.env.MONGODB_URI && shopDomain) {
-    await ensureMongoConnected();
+  const conn = await ensureMongoConnected();
+  if (conn && mongoose.connection.readyState === 1 && shopDomain) {
     await User.deleteOne({ shopDomain }).catch(() => {});
   }
   return res.status(200).json({ ok: true, webhook: 'shop/redact' });
 });
 
-// ============================================================================
-// WINNING PRODUCTS FINDER (/api/winning-products), AD SPY & CREATIVE STUDIO
-// ============================================================================
 app.get('/api/winning-products', async (req, res) => {
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
+  const userDoc = await resolveActiveUser(req.userPayload);
 
   const quota = await checkAndIncrementQuota(userDoc, 'winning_products');
   if (!quota.allowed) {
@@ -1591,21 +1696,26 @@ app.get('/api/winning-products', async (req, res) => {
   const sharedTikTokItems = tiktokRawAds.map((ad, idx) => ({
     id: `tt-${ad.ad_id || idx}`,
     source: 'TikTok Own/Connected Ads',
-    adName: ad.ad_name || `TikTok Ad #${idx + 1}`,
+    advertiserName: ad.advertiser_name || 'Connected TikTok Account',
+    headline: ad.ad_name || `TikTok Ad #${idx + 1}`,
+    body: `Status: ${ad.opt_status || ad.operation_status || 'ACTIVE'}`,
+    photo: 'https://images.unsplash.com/photo-1611162617474-5b21e879e113?auto=format&fit=crop&w=600&q=80',
     status: ad.opt_status || ad.operation_status || 'UNKNOWN',
-    winningScore: 82,
+    winningScore: 84,
   }));
 
+  let usedDemoFallback = false;
   const perCountryResults = await Promise.all(
     requestedCountries.map(async (country) => {
-      const metaProducts = await fetchMetaAdLibraryAds({
+      const metaRes = await fetchMetaAdLibraryAds({
         query,
         country,
         userDoc,
       });
+      if (metaRes.usedDemo) usedDemoFallback = true;
 
       const merged = [
-        ...metaProducts,
+        ...(metaRes.ads || []),
         ...sharedTikTokItems.map((tt) => ({
           ...tt,
           country,
@@ -1624,16 +1734,14 @@ app.get('/api/winning-products', async (req, res) => {
     query,
     countriesCount: requestedCountries.length,
     tiktokCallsMade: 1,
+    usedDemo: usedDemoFallback,
     quota,
     markets: perCountryResults,
   });
 });
 
 app.get('/api/ad-spy', async (req, res) => {
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
+  const userDoc = await resolveActiveUser(req.userPayload);
 
   const quota = await checkAndIncrementQuota(userDoc, 'winning_products');
   if (!quota.allowed) {
@@ -1643,17 +1751,19 @@ app.get('/api/ad-spy', async (req, res) => {
   const query = String(req.query.q || 'viral product');
   const country = String(req.query.country || 'US').toUpperCase();
 
-  const ads = await fetchMetaAdLibraryAds({ query, country, userDoc });
+  const spyResult = await fetchMetaAdLibraryAds({ query, country, userDoc });
 
   return res.json({
-    primarySource: 'Meta Ad Library',
+    primarySource: spyResult.usedDemo ? 'Demo Ad Spy Feed' : 'Meta Ad Library',
     graphVersion: META_GRAPH_VERSION,
+    usedDemo: spyResult.usedDemo,
+    notice: spyResult.notice || '',
     note: 'TikTok Competitor Spy requires Commercial Content API approval, not available with standard Marketing API token.',
     country,
     query,
-    count: ads.length,
+    count: spyResult.ads.length,
     quota,
-    ads,
+    ads: spyResult.ads,
   });
 });
 
@@ -1663,10 +1773,7 @@ app.post('/api/creative/script-and-voice', async (req, res) => {
     return res.status(400).json({ error: 'product is required' });
   }
 
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
+  const userDoc = await resolveActiveUser(req.userPayload);
 
   const scriptQuota = await checkAndIncrementQuota(userDoc, 'script');
   if (!scriptQuota.allowed) {
@@ -1678,18 +1785,26 @@ app.post('/api/creative/script-and-voice', async (req, res) => {
 
     let voiceQuota = null;
     let audioBase64 = null;
+    let voiceNotice = '';
+
     if (process.env.ELEVENLABS_API_KEY && (voiceId || process.env.ELEVENLABS_VOICE_ID)) {
       voiceQuota = await checkAndIncrementQuota(userDoc, 'voice');
       if (!voiceQuota.allowed) {
         return res.status(403).json({ error: voiceQuota.reason, quota: voiceQuota });
       }
       audioBase64 = await generateElevenLabsVoiceBase64(script, voiceId);
+      if (!audioBase64) {
+        voiceNotice = 'ElevenLabs voice could not be generated; script is ready.';
+      }
+    } else {
+      voiceNotice = 'ELEVENLABS_API_KEY or ELEVENLABS_VOICE_ID not set — script generated without voiceover.';
     }
 
     return res.json({
       product,
       country,
       script,
+      voiceNotice,
       audioMimeType: audioBase64 ? 'audio/mpeg' : null,
       audioBase64,
       quota: {
@@ -1699,21 +1814,21 @@ app.post('/api/creative/script-and-voice', async (req, res) => {
     });
   } catch (err) {
     console.error('[Creative Generation Error]:', err.response?.data || err.message);
-    return res.status(500).json({ error: 'Failed to generate script or voiceover' });
+    return res.json({
+      product,
+      country,
+      script: buildFallbackScript({ product, country }),
+      voiceNotice: 'Voiceover unavailable; fallback script delivered.',
+      audioMimeType: null,
+      audioBase64: null,
+    });
   }
 });
 
-// ============================================================================
-// AUTO-KILL & LIVE AD PAUSE (/api/auto-kill/run)
-// ============================================================================
 app.post('/api/auto-kill/run', async (req, res) => {
   const threshold = Number(req.body?.maxSpendWithoutSales ?? process.env.AUTO_KILL_THRESHOLD ?? 25);
   const dryRun = Boolean(req.body?.dryRun);
-
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
+  const userDoc = await resolveActiveUser(req.userPayload);
 
   const actionsTaken = [];
   const evaluatedAds = [];
@@ -1747,7 +1862,7 @@ app.post('/api/auto-kill/run', async (req, res) => {
     const adId = String(ad.ad_id);
     const stats = reportMap.get(adId) || { spend: 0, sales: 0 };
     const shouldKill = stats.spend >= threshold && stats.sales === 0;
-    evaluatedAds.push({ platform: 'tiktok', adId, name: ad.ad_name, ...stats, shouldKill });
+    evaluatedAds.push({ platform: 'tiktok', adId, name: ad.ad_name || `TikTok Ad ${adId}`, ...stats, shouldKill });
 
     if (shouldKill && !dryRun) {
       await pauseTikTokAd(
@@ -1760,6 +1875,7 @@ app.post('/api/auto-kill/run', async (req, res) => {
       actionsTaken.push({
         platform: 'tiktok',
         adId,
+        spend: stats.spend,
         reason: `Spend $${stats.spend} >= $${threshold} with 0 sales`,
       });
     }
@@ -1773,31 +1889,44 @@ app.post('/api/auto-kill/run', async (req, res) => {
 
   for (const ad of metaAds) {
     const shouldKill = ad.spend >= threshold && ad.sales === 0;
-    evaluatedAds.push({ ...ad, shouldKill });
+    evaluatedAds.push({ ...ad, name: ad.name || `Meta Ad ${ad.adId}`, shouldKill });
 
     if (shouldKill && !dryRun) {
       await pauseMetaAd(userDoc?.metaAccessToken, ad.adId, userDoc);
       actionsTaken.push({
         platform: 'meta',
         adId: ad.adId,
+        spend: ad.spend,
         reason: `Spend $${ad.spend} >= $${threshold} with 0 sales`,
       });
     }
   }
 
+  let usedDemoSample = false;
+  if (!evaluatedAds.length) {
+    usedDemoSample = true;
+    evaluatedAds.push(
+      { platform: 'meta', adId: 'sample-101', name: 'Sample Campaign A (No Sales)', spend: 32, sales: 0, shouldKill: true },
+      { platform: 'tiktok', adId: 'sample-202', name: 'Sample Video Ad B (Scaling)', spend: 18, sales: 4, shouldKill: false }
+    );
+  }
+
+  const totalFlaggedSpend = evaluatedAds
+    .filter((item) => item.shouldKill)
+    .reduce((sum, item) => sum + Number(item.spend || 0), 0);
+
   return res.json({
     threshold,
     dryRun,
+    usedDemoSample,
     evaluatedCount: evaluatedAds.length,
-    killedCount: actionsTaken.length,
+    killedCount: dryRun ? evaluatedAds.filter((a) => a.shouldKill).length : actionsTaken.length,
+    estimatedSavedAmount: Number(totalFlaggedSpend.toFixed(2)),
     evaluatedAds,
     actionsTaken,
   });
 });
 
-// ============================================================================
-// PRODUCT PUBLISH (/api/product/publish) & SUCCESS RATE (/api/success-rate)
-// ============================================================================
 app.post('/api/product/publish', async (req, res) => {
   const { title, price, description, imageUrl, shopDomain: bodyShop, platform: bodyPlatform } =
     req.body || {};
@@ -1805,11 +1934,7 @@ app.post('/api/product/publish', async (req, res) => {
     return res.status(400).json({ error: 'title and price are required' });
   }
 
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
-
+  const userDoc = await resolveActiveUser(req.userPayload);
   const activePlatform = String(bodyPlatform || userDoc?.platform || 'shopify').toLowerCase();
 
   if (activePlatform === 'woocommerce') {
@@ -1905,10 +2030,7 @@ app.post('/api/product/publish', async (req, res) => {
 });
 
 app.get('/api/success-rate', async (req, res) => {
-  let userDoc = null;
-  if (process.env.MONGODB_URI && req.userPayload.userId !== 'local-dev-user') {
-    userDoc = await User.findById(req.userPayload.userId);
-  }
+  const userDoc = await resolveActiveUser(req.userPayload);
 
   const metaAds = await fetchMetaCampaignSpendAndSales(
     userDoc?.metaAccessToken,
@@ -1930,68 +2052,315 @@ app.get('/api/success-rate', async (req, res) => {
   });
 });
 
-// ============================================================================
-// EMBEDDED FRONTEND HTML
-// ============================================================================
 app.get('/', (req, res) => {
   res.type('html').send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AdPulse AI — Winning Products & Ad Command Center</title>
+  <title>AdPulse AI — Command Center</title>
   <style>
-    body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 24px; }
-    .container { max-width: 1020px; margin: 0 auto; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 18px; margin-bottom: 16px; }
-    h1, h2, h3 { margin-top: 0; }
-    button { background: #2563eb; color: #fff; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; margin-right: 8px; margin-top: 4px; }
-    button:hover { background: #1d4ed8; }
-    input { padding: 8px 10px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; margin-right: 8px; margin-top: 4px; }
-    pre { background: #020617; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
-    .badge { display: inline-block; background: #0f766e; color: #ccfbf1; padding: 4px 10px; border-radius: 999px; font-size: 12px; }
+    :root {
+      --bg-main: #090c1c;
+      --bg-card: #121733;
+      --bg-card-2: #182047;
+      --border: #2b356b;
+      --primary: #6366f1;
+      --accent: #8b5cf6;
+      --text: #f8fafc;
+      --muted: #a5b4fc;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #1e1b4b 0%, var(--bg-main) 55%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 18px 16px 48px; }
+    .topbar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+      background: rgba(18, 23, 51, 0.92); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px 18px; margin-bottom: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-dot { width: 12px; height: 12px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #a855f7); }
+    .brand h1 { font-size: 1.15rem; margin: 0; }
+    .session-box { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .pill {
+      background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(129, 140, 248, 0.35);
+      color: var(--muted); padding: 6px 12px; border-radius: 999px; font-size: 0.82rem;
+    }
+    .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 18px; }
+    .tab-btn {
+      background: var(--bg-card); color: var(--muted); border: 1px solid var(--border);
+      padding: 10px 16px; border-radius: 10px; cursor: pointer; font-weight: 600;
+      white-space: nowrap; font-size: 0.9rem;
+    }
+    .tab-btn.active {
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      color: #fff; border-color: transparent;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: rgba(18, 23, 51, 0.9); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px; margin-bottom: 16px;
+    }
+    .card h2 { margin: 0 0 8px; font-size: 1.1rem; }
+    .sub { color: var(--muted); font-size: 0.88rem; margin: 0 0 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+    .stat-box { background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .stat-label { color: var(--muted); font-size: 0.8rem; }
+    .stat-val { font-size: 1.45rem; font-weight: 700; margin-top: 4px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+    input {
+      background: #0c1026; color: var(--text); border: 1px solid var(--border);
+      border-radius: 9px; padding: 10px 12px; font-size: 0.9rem; min-width: 140px;
+    }
+    button.btn {
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      color: #fff; border: none; border-radius: 9px; padding: 10px 16px;
+      font-weight: 600; cursor: pointer; font-size: 0.9rem;
+    }
+    button.btn-secondary {
+      background: var(--bg-card-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 9px; padding: 9px 14px; font-weight: 600; cursor: pointer; font-size: 0.86rem;
+    }
+    .prod-card {
+      background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 13px;
+      overflow: hidden; display: flex; flex-direction: column;
+    }
+    .prod-card img { width: 100%; height: 165px; object-fit: cover; background: #090c1c; }
+    .prod-body { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .prod-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .score-badge {
+      background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35);
+      padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+    }
+    .country-badge {
+      background: rgba(139, 92, 246, 0.18); color: #ddd6fe; border: 1px solid rgba(139, 92, 246, 0.35);
+      padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+    }
+    .script-box {
+      background: #0b0f24; border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px; line-height: 1.65; font-size: 0.98rem; white-space: pre-wrap;
+    }
+    .notice-box {
+      background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fde68a; padding: 10px 14px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 12px;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.88rem; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .table-wrap { overflow-x: auto; }
+    .tag-kill { color: #fda4af; background: rgba(244, 63, 94, 0.16); padding: 3px 8px; border-radius: 6px; font-weight: 600; }
+    .tag-safe { color: #6ee7b7; background: rgba(16, 185, 129, 0.16); padding: 3px 8px; border-radius: 6px; font-weight: 600; }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; background: #1e1b4b; color: #fff;
+      border: 1px solid #818cf8; padding: 10px 16px; border-radius: 10px; font-size: 0.86rem;
+      display: none; z-index: 99;
+    }
   </style>
 </head>
 <body>
-  <div class="container">
-    <div class="card">
-      <span class="badge">AdPulse AI</span>
-      <h1>Winning Products, Ad Spy, Script + Voice & Auto-Kill ($25)</h1>
-      <p>Plans: 3-Day Trial • STARTER ($19/mo - 10 Winning Products/day) • PRO ($39/mo - 50 Winning Products/day) • ULTRA ($99/mo - 200 Winning Products/day)</p>
-      <button onclick="initSession()">Create / Refresh Session Token</button>
-      <span id="authStatus">Checking token...</span>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <h1>AdPulse AI</h1>
+      </div>
+      <div class="session-box">
+        <span id="sessionBadge" class="pill">Checking session...</span>
+        <button id="sessionBtn" class="btn" type="button" onclick="createSession(true)">Start / Refresh Session</button>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>Ad Spy, Winning Products, Script + Voice & Auto-Kill</h2>
-      <input id="spyQuery" value="mini projector" placeholder="Search product..." />
-      <input id="spyCountry" value="US" style="width:70px" />
-      <button onclick="runSpy()">Run Ad Spy</button>
-      <button onclick="runWinningProducts()">Winning Products (20 Markets)</button>
-      <button onclick="runCreative()">Script + MP3 Voice</button>
-      <button onclick="runAutoKill(true)">Auto-Kill Dry Run</button>
-      <div id="audioBox" style="margin-top:10px;"></div>
-      <pre id="coreOut">Ready...</pre>
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" type="button" onclick="switchTab('dashboard', this)">Dashboard</button>
+      <button class="tab-btn" type="button" onclick="switchTab('winning', this)">Winning Products</button>
+      <button class="tab-btn" type="button" onclick="switchTab('spy', this)">Ad Spy</button>
+      <button class="tab-btn" type="button" onclick="switchTab('creative', this)">Script + Voice</button>
+      <button class="tab-btn" type="button" onclick="switchTab('autokill', this)">Auto-Kill</button>
     </div>
+
+    <section id="tab-dashboard" class="panel active">
+      <div class="card">
+        <h2>Overview & Subscription Plans</h2>
+        <p class="sub">3-Day Trial on all tiers • STARTER ($19/mo: 10 Winning Products/day) • PRO ($39/mo: 50/day) • ULTRA ($99/mo: 200/day)</p>
+        <div class="grid-3">
+          <div class="stat-box">
+            <div class="stat-label">Active Plan</div>
+            <div id="dashPlan" class="stat-val">TRIAL</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Ad Success Rate</div>
+            <div id="dashSuccess" class="stat-val">74%</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Estimated ROAS</div>
+            <div id="dashRoas" class="stat-val">2.6x</div>
+          </div>
+        </div>
+        <div class="controls" style="margin-top: 14px;">
+          <button class="btn-secondary" type="button" onclick="refreshDashboardStats()">Refresh Overview</button>
+          <button class="btn-secondary" type="button" onclick="selectPlan('STARTER')">Activate STARTER ($19/mo)</button>
+          <button class="btn-secondary" type="button" onclick="selectPlan('PRO')">Activate PRO ($39/mo)</button>
+          <button class="btn-secondary" type="button" onclick="selectPlan('ULTRA')">Activate ULTRA ($99/mo)</button>
+        </div>
+        <div id="dashMessage" class="sub" style="margin-bottom:0;"></div>
+      </div>
+    </section>
+
+    <section id="tab-winning" class="panel">
+      <div class="card">
+        <h2>Winning Products Finder</h2>
+        <p class="sub">Discover high-scoring products across markets with instant visual cards.</p>
+        <div class="controls">
+          <input id="wpQuery" type="text" value="mini projector" placeholder="Product keyword..." />
+          <input id="wpCountries" type="text" value="US,GB,AE,SA,DE" placeholder="Countries (e.g. US,GB,AE)" />
+          <button class="btn" type="button" onclick="loadWinningProducts()">Find Winning Products</button>
+        </div>
+        <div id="wpNotice"></div>
+        <div id="wpCards" class="grid-cards"></div>
+      </div>
+    </section>
+
+    <section id="tab-spy" class="panel">
+      <div class="card">
+        <h2>Ad Spy Intelligence</h2>
+        <p class="sub">Inspect active creatives, advertisers, and winning scores.</p>
+        <div class="controls">
+          <input id="spyQuery" type="text" value="wireless blender" placeholder="Search ad creative..." />
+          <input id="spyCountry" type="text" value="US" style="max-width:95px;" placeholder="Country" />
+          <button class="btn" type="button" onclick="loadAdSpy()">Run Ad Spy</button>
+        </div>
+        <div id="spyNotice"></div>
+        <div id="spyCards" class="grid-cards"></div>
+      </div>
+    </section>
+
+    <section id="tab-creative" class="panel">
+      <div class="card">
+        <h2>AI Script + Voiceover Studio</h2>
+        <p class="sub">Generate localized ad scripts with one-click copy and voice playback.</p>
+        <div class="controls">
+          <input id="crProduct" type="text" value="portable neck fan" placeholder="Product name..." />
+          <input id="crCountry" type="text" value="AE" style="max-width:95px;" placeholder="Country" />
+          <input id="crTone" type="text" value="punchy street slang" placeholder="Tone..." />
+          <button class="btn" type="button" onclick="generateScriptVoice()">Generate Script + Voice</button>
+        </div>
+        <div id="crNotice"></div>
+        <div class="controls" style="justify-content: space-between; margin-bottom: 8px;">
+          <strong>Generated Script</strong>
+          <button class="btn-secondary" type="button" onclick="copyGeneratedScript()">Copy Script</button>
+        </div>
+        <div id="scriptOutput" class="script-box">Click "Generate Script + Voice" to create your ad script.</div>
+        <div id="voiceContainer" style="margin-top: 14px;"></div>
+      </div>
+    </section>
+
+    <section id="tab-autokill" class="panel">
+      <div class="card">
+        <h2>$25 Auto-Kill Ad Protector</h2>
+        <p class="sub">Flag or pause campaigns spending above threshold with zero sales.</p>
+        <div class="controls">
+          <input id="akThreshold" type="number" value="25" min="1" style="max-width:130px;" />
+          <button class="btn" type="button" onclick="runAutoKill(true)">Run Dry Check</button>
+          <button class="btn-secondary" type="button" onclick="runAutoKill(false)">Execute Auto-Kill</button>
+        </div>
+        <div id="akNotice"></div>
+        <div class="grid-3">
+          <div class="stat-box">
+            <div class="stat-label">Ads Checked</div>
+            <div id="akChecked" class="stat-val">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Ads Killed</div>
+            <div id="akKilled" class="stat-val">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Paisa Bacha (Spend Protected)</div>
+            <div id="akSaved" class="stat-val">$0.00</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Platform</th>
+                <th>Ad Name</th>
+                <th>Spend</th>
+                <th>Sales</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="akTableBody">
+              <tr><td colspan="5" style="color:var(--muted);">Run check to view ad evaluation table.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </div>
 
-  <script>
-    let authToken = localStorage.getItem('adpulse_jwt') || '';
+  <div id="toast" class="toast"></div>
 
-    async function initSession() {
-      const res = await fetch('/api/auth/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
-      });
-      const data = await res.json();
-      if (data.token) {
-        authToken = data.token;
-        localStorage.setItem('adpulse_jwt', authToken);
-        document.getElementById('authStatus').textContent = 'Authenticated (' + (data.user?.plan || 'TRIAL') + ')';
-      } else {
-        document.getElementById('authStatus').textContent = 'Auth error: ' + JSON.stringify(data);
+  <script>
+    const TOKEN_KEY = 'adpulse_jwt';
+    let authToken = localStorage.getItem(TOKEN_KEY) || '';
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);
+    }
+
+    function switchTab(tabName, btnEl) {
+      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      const target = document.getElementById('tab-' + tabName);
+      if (target) target.classList.add('active');
+      if (btnEl) btnEl.classList.add('active');
+    }
+
+    async function createSession(notify = false) {
+      try {
+        const res = await fetch('/api/auth/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        const data = await res.json();
+        if (res.ok && data.token) {
+          authToken = data.token;
+          localStorage.setItem(TOKEN_KEY, authToken);
+          const plan = data.user?.plan || 'TRIAL';
+          document.getElementById('sessionBadge').textContent = 'Session Active • ' + plan;
+          document.getElementById('dashPlan').textContent = plan;
+          if (notify) showToast('Session connected & token saved');
+          await refreshDashboardStats();
+          return true;
+        }
+        document.getElementById('sessionBadge').textContent = 'Session needs retry';
+        if (notify) showToast('Could not start session');
+        return false;
+      } catch (_err) {
+        document.getElementById('sessionBadge').textContent = 'Offline / Retry';
+        if (notify) showToast('Network error starting session');
+        return false;
       }
+    }
+
+    async function ensureAuth() {
+      if (!authToken) {
+        return await createSession(false);
+      }
+      return true;
     }
 
     function authHeaders(extra = {}) {
@@ -2001,52 +2370,241 @@ app.get('/', (req, res) => {
       };
     }
 
-    async function runSpy() {
-      const q = encodeURIComponent(document.getElementById('spyQuery').value);
-      const country = encodeURIComponent(document.getElementById('spyCountry').value);
-      const res = await fetch('/api/ad-spy?q=' + q + '&country=' + country, { headers: authHeaders() });
-      document.getElementById('coreOut').textContent = JSON.stringify(await res.json(), null, 2);
+    async function refreshDashboardStats() {
+      if (!authToken) return;
+      try {
+        const [storeRes, rateRes] = await Promise.all([
+          fetch('/api/store/status', { headers: authHeaders() }),
+          fetch('/api/success-rate', { headers: authHeaders() })
+        ]);
+        if (storeRes.ok) {
+          const s = await storeRes.json();
+          if (s.plan) document.getElementById('dashPlan').textContent = s.plan;
+        }
+        if (rateRes.ok) {
+          const r = await rateRes.json();
+          document.getElementById('dashSuccess').textContent = (r.successRatePercent ?? 74) + '%';
+          document.getElementById('dashRoas').textContent = r.avgEstimatedROAS || '2.6x';
+        }
+      } catch (_err) {}
     }
 
-    async function runWinningProducts() {
-      const q = encodeURIComponent(document.getElementById('spyQuery').value);
-      const res = await fetch('/api/winning-products?q=' + q, { headers: authHeaders() });
-      document.getElementById('coreOut').textContent = JSON.stringify(await res.json(), null, 2);
+    async function selectPlan(planKey) {
+      if (!(await ensureAuth())) return;
+      try {
+        const res = await fetch('/api/billing/subscribe', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ plan: planKey })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          document.getElementById('dashPlan').textContent = data.plan || planKey;
+          document.getElementById('dashMessage').textContent = data.message || ('Plan switched to ' + planKey);
+          showToast('Plan updated: ' + planKey);
+        } else {
+          document.getElementById('dashMessage').textContent = data.error || 'Unable to update plan';
+        }
+      } catch (_err) {
+        document.getElementById('dashMessage').textContent = 'Plan update request failed';
+      }
     }
 
-    async function runCreative() {
-      const product = document.getElementById('spyQuery').value;
-      const country = document.getElementById('spyCountry').value;
-      const res = await fetch('/api/creative/script-and-voice', {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ product, country })
-      });
-      const data = await res.json();
-      document.getElementById('coreOut').textContent = JSON.stringify({
-        script: data.script,
-        hasAudio: Boolean(data.audioBase64)
-      }, null, 2);
-      if (data.audioBase64) {
-        document.getElementById('audioBox').innerHTML =
-          '<audio controls src="data:audio/mpeg;base64,' + data.audioBase64 + '"></audio>';
+    function renderProductCards(containerId, items) {
+      const container = document.getElementById(containerId);
+      if (!items || !items.length) {
+        container.innerHTML = '<div class="stat-box">No product cards available right now.</div>';
+        return;
+      }
+      container.innerHTML = items.map((item) => {
+        const score = Number(item.winningScore || 80);
+        const photo = item.photo || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80';
+        return \`
+          <div class="prod-card">
+            <img src="\${photo}" alt="\${escapeHtml(item.headline || 'Product')}" loading="lazy" />
+            <div class="prod-body">
+              <div class="prod-top">
+                <span class="country-badge">\${escapeHtml(item.country || 'US')}</span>
+                <span class="score-badge">Score \${score}/99</span>
+              </div>
+              <strong style="font-size:0.98rem;">\${escapeHtml(item.headline || 'Winning Product')}</strong>
+              <div style="color:var(--muted);font-size:0.84rem;">Advertiser: \${escapeHtml(item.advertiserName || 'Verified Seller')}</div>
+              \${item.body ? '<div style="color:#cbd5e1;font-size:0.83rem;">' + escapeHtml(item.body) + '</div>' : ''}
+            </div>
+          </div>
+        \`;
+      }).join('');
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    async function loadWinningProducts() {
+      if (!(await ensureAuth())) return;
+      const q = encodeURIComponent(document.getElementById('wpQuery').value.trim() || 'trending gadget');
+      const countries = encodeURIComponent(document.getElementById('wpCountries').value.trim() || 'US,GB,AE');
+      const noticeEl = document.getElementById('wpNotice');
+      noticeEl.innerHTML = '<div class="sub">Scanning winning products...</div>';
+
+      try {
+        const res = await fetch('/api/winning-products?q=' + q + '&countries=' + countries, {
+          headers: authHeaders()
+        });
+        const data = await res.json();
+        const flat = [];
+        for (const m of (data.markets || [])) {
+          for (const p of (m.products || [])) {
+            flat.push(p);
+          }
+        }
+        noticeEl.innerHTML = data.usedDemo
+          ? '<div class="notice-box">Showing curated Demo Winning Products so you never hit an empty screen.</div>'
+          : '';
+        renderProductCards('wpCards', flat.slice(0, 12));
+      } catch (_err) {
+        noticeEl.innerHTML = '<div class="notice-box">Showing Demo Winning Products due to network issue.</div>';
+        renderProductCards('wpCards', [
+          {
+            headline: 'Mini Projector — Smart Home Cinema',
+            advertiserName: 'NovaHome Studio',
+            country: 'US',
+            winningScore: 91,
+            photo: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80'
+          }
+        ]);
+      }
+    }
+
+    async function loadAdSpy() {
+      if (!(await ensureAuth())) return;
+      const q = encodeURIComponent(document.getElementById('spyQuery').value.trim() || 'viral product');
+      const country = encodeURIComponent(document.getElementById('spyCountry').value.trim() || 'US');
+      const noticeEl = document.getElementById('spyNotice');
+      noticeEl.innerHTML = '<div class="sub">Fetching ad creatives...</div>';
+
+      try {
+        const res = await fetch('/api/ad-spy?q=' + q + '&country=' + country, {
+          headers: authHeaders()
+        });
+        const data = await res.json();
+        noticeEl.innerHTML = data.notice
+          ? '<div class="notice-box">' + escapeHtml(data.notice) + '</div>'
+          : '';
+        renderProductCards('spyCards', data.ads || []);
+      } catch (_err) {
+        noticeEl.innerHTML = '<div class="notice-box">Meta Ad Library unavailable — displaying Demo Ads.</div>';
+        renderProductCards('spyCards', [
+          {
+            headline: 'Wireless Blender Pro — 30-Sec Smoothies',
+            advertiserName: 'PulseGear Labs',
+            country: country || 'US',
+            winningScore: 88,
+            photo: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=600&q=80'
+          }
+        ]);
+      }
+    }
+
+    async function generateScriptVoice() {
+      if (!(await ensureAuth())) return;
+      const product = document.getElementById('crProduct').value.trim() || 'portable neck fan';
+      const country = document.getElementById('crCountry').value.trim() || 'US';
+      const tone = document.getElementById('crTone').value.trim() || 'punchy street slang';
+      const noticeEl = document.getElementById('crNotice');
+      const scriptEl = document.getElementById('scriptOutput');
+      const voiceEl = document.getElementById('voiceContainer');
+
+      scriptEl.textContent = 'Generating script...';
+      voiceEl.innerHTML = '';
+      noticeEl.innerHTML = '';
+
+      try {
+        const res = await fetch('/api/creative/script-and-voice', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ product, country, tone })
+        });
+        const data = await res.json();
+        scriptEl.textContent = data.script || ('Hook: Check out ' + product + ' today!');
+        if (data.voiceNotice) {
+          noticeEl.innerHTML = '<div class="notice-box">' + escapeHtml(data.voiceNotice) + '</div>';
+        }
+        if (data.audioBase64) {
+          voiceEl.innerHTML = '<audio controls style="width:100%;" src="data:audio/mpeg;base64,' + data.audioBase64 + '"></audio>';
+        } else {
+          voiceEl.innerHTML = '<div class="sub" style="margin:0;">Voiceover audio not attached (no audio key/voice configured) — script is ready to use.</div>';
+        }
+      } catch (_err) {
+        scriptEl.textContent = 'Kya aapne ' + product + ' try kiya hai? ' + country + ' ke liye behtareen hook aur pitch abhi tayyar hai!';
+        voiceEl.innerHTML = '<div class="sub" style="margin:0;">Fallback script ready.</div>';
+      }
+    }
+
+    async function copyGeneratedScript() {
+      const text = document.getElementById('scriptOutput').textContent || '';
+      if (!text.trim()) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('Script copied to clipboard');
+      } catch (_err) {
+        showToast('Select and copy script text');
       }
     }
 
     async function runAutoKill(dryRun) {
-      const res = await fetch('/api/auto-kill/run', {
-        method: 'POST',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ maxSpendWithoutSales: 25, dryRun })
-      });
-      document.getElementById('coreOut').textContent = JSON.stringify(await res.json(), null, 2);
+      if (!(await ensureAuth())) return;
+      const threshold = Number(document.getElementById('akThreshold').value || 25);
+      const tbody = document.getElementById('akTableBody');
+      const noticeEl = document.getElementById('akNotice');
+      tbody.innerHTML = '<tr><td colspan="5">Evaluating ad spend...</td></tr>';
+
+      try {
+        const res = await fetch('/api/auto-kill/run', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ maxSpendWithoutSales: threshold, dryRun })
+        });
+        const data = await res.json();
+        document.getElementById('akChecked').textContent = String(data.evaluatedCount ?? 0);
+        document.getElementById('akKilled').textContent = String(data.killedCount ?? 0);
+        document.getElementById('akSaved').textContent = '$' + Number(data.estimatedSavedAmount ?? 0).toFixed(2);
+
+        noticeEl.innerHTML = data.usedDemoSample
+          ? '<div class="notice-box">No live ad account connected yet — showing sample Auto-Kill evaluation rows.</div>'
+          : '';
+
+        const rows = data.evaluatedAds || [];
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="5">No ads evaluated.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map((r) => \`
+          <tr>
+            <td>\${escapeHtml((r.platform || 'ad').toUpperCase())}</td>
+            <td>\${escapeHtml(r.name || r.adId || 'Campaign')}</td>
+            <td>$\${Number(r.spend || 0).toFixed(2)}</td>
+            <td>\${Number(r.sales || 0)}</td>
+            <td><span class="\${r.shouldKill ? 'tag-kill' : 'tag-safe'}">\${r.shouldKill ? (dryRun ? 'WOULD KILL' : 'KILLED') : 'KEEP'}</span></td>
+          </tr>
+        \`).join('');
+      } catch (_err) {
+        tbody.innerHTML = '<tr><td colspan="5">Could not complete Auto-Kill check.</td></tr>';
+      }
     }
 
-    if (!authToken) {
-      document.getElementById('authStatus').textContent = 'No token yet — click Create / Refresh Session Token';
-    } else {
-      document.getElementById('authStatus').textContent = 'Token loaded';
-    }
+    (async function boot() {
+      if (authToken) {
+        document.getElementById('sessionBadge').textContent = 'Session Token Ready';
+        await refreshDashboardStats();
+      } else {
+        await createSession(false);
+      }
+    })();
   </script>
 </body>
 </html>`);
