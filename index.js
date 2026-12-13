@@ -1,6 +1,5 @@
 /**
- * AdPulse AI - Full Backend & Embedded Frontend Server (Node.js / Express)
- * Entry point: index.js (Vercel Serverless Ready)
+ * AdPulse AI - Part 1: Core Middleware, DB, Auto-Refresh Tokens, Shopify OAuth & Billing
  */
 
 const express = require('express');
@@ -84,6 +83,8 @@ const TOP_20_MARKETS = [
   'CH', 'ES', 'IT', 'BE', 'NO', 'DK', 'SG', 'QA', 'KW', 'NZ',
 ];
 
+const SUPPORTED_LANGUAGES = ['English', 'Urdu', 'Arabic', 'Hindi', 'Pashto', 'Punjabi'];
+
 const PLANS = {
   TRIAL: {
     name: '3-Day Trial',
@@ -112,7 +113,7 @@ const PLANS = {
 };
 
 // ============================================================================
-// MONGODB CONNECTION, SCHEMAS & IN-MEMORY FALLBACK (NEVER CRASHES WITHOUT DB)
+// MONGODB CONNECTION, SCHEMAS & IN-MEMORY FALLBACK
 // ============================================================================
 let mongoConnectionPromise = null;
 const memoryStore = {
@@ -127,8 +128,12 @@ const memoryStore = {
     tiktokAccessToken: process.env.TIKTOK_ACCESS_TOKEN || '',
     tiktokRefreshToken: process.env.TIKTOK_REFRESH_TOKEN || '',
     tiktokAdvertiserId: process.env.TIKTOK_ADVERTISER_ID || '',
+    tiktokTokenExpiresAt: process.env.TIKTOK_TOKEN_EXPIRES_AT
+      ? new Date(Number(process.env.TIKTOK_TOKEN_EXPIRES_AT))
+      : null,
     metaAccessToken: process.env.META_ACCESS_TOKEN || '',
     metaAdAccountId: process.env.META_AD_ACCOUNT_ID || '',
+    metaTokenExpiresAt: null,
     lastTokenRefreshAt: null,
     tokenRefreshLogs: [],
     trialEndsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
@@ -146,12 +151,8 @@ function isMongoConfigured() {
 }
 
 async function ensureMongoConnected() {
-  if (!isMongoConfigured()) {
-    return null;
-  }
-  if (mongoose.connection.readyState === 1) {
-    return mongoose.connection;
-  }
+  if (!isMongoConfigured()) return null;
+  if (mongoose.connection.readyState === 1) return mongoose.connection;
   if (!mongoConnectionPromise) {
     mongoConnectionPromise = mongoose
       .connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 4000 })
@@ -175,10 +176,6 @@ const userSchema = new mongoose.Schema(
     shopDomain: { type: String, index: true },
     email: { type: String, index: true },
     platform: { type: String, default: 'shopify' },
-    storeUrl: String,
-    storeApiKey: String,
-    storeApiSecret: String,
-    tiktokShopId: String,
     shopifyAccessToken: String,
     shopifyTokenInvalid: { type: Boolean, default: false },
     shopifySubscriptionId: String,
@@ -237,7 +234,7 @@ async function resolveActiveUser(userPayload = {}) {
       const anyUser = await User.findOne({}).catch(() => null);
       if (anyUser) return anyUser;
     } catch (_err) {
-      // Fall through to memory store
+      // Fallback
     }
   }
   return memoryStore.user;
@@ -249,7 +246,14 @@ async function saveUserState(userDoc, patch = {}) {
     Object.assign(userDoc, patch);
   }
   const conn = await ensureMongoConnected();
-  if (conn && mongoose.connection.readyState === 1 && userDoc && userDoc._id && userDoc._id !== 'local-dev-user' && typeof userDoc.save === 'function') {
+  if (
+    conn &&
+    mongoose.connection.readyState === 1 &&
+    userDoc &&
+    userDoc._id &&
+    userDoc._id !== 'local-dev-user' &&
+    typeof userDoc.save === 'function'
+  ) {
     await userDoc.save().catch(() => {});
   }
 }
@@ -259,9 +263,6 @@ app.use('/api', async (_req, _res, next) => {
   return next();
 });
 
-// ============================================================================
-// TOKEN REFRESH LOGGING & PLAN QUOTA HELPERS
-// ============================================================================
 async function appendTokenRefreshLog(userDoc, tokenType, success) {
   const now = new Date();
   const entry = { tokenType, refreshedAt: now, success: Boolean(success) };
@@ -328,19 +329,21 @@ async function checkAndIncrementQuota(userDoc, type) {
     };
   }
 
-  if (type === 'script') {
-    currentUsage.scriptsUsed = used + 1;
-  } else if (type === 'voice') {
-    currentUsage.voicesUsed = used + 1;
-  } else if (type === 'winning_products') {
-    currentUsage.winningProductsToday = used + 1;
-  }
+  if (type === 'script') currentUsage.scriptsUsed = used + 1;
+  else if (type === 'voice') currentUsage.voicesUsed = used + 1;
+  else if (type === 'winning_products') currentUsage.winningProductsToday = used + 1;
 
   activeUser.usage = currentUsage;
   memoryStore.user.usage = { ...currentUsage };
 
   const conn = await ensureMongoConnected();
-  if (conn && mongoose.connection.readyState === 1 && activeUser._id && activeUser._id !== 'local-dev-user' && typeof activeUser.save === 'function') {
+  if (
+    conn &&
+    mongoose.connection.readyState === 1 &&
+    activeUser._id &&
+    activeUser._id !== 'local-dev-user' &&
+    typeof activeUser.save === 'function'
+  ) {
     await activeUser.save().catch(() => {});
   }
 
@@ -357,19 +360,14 @@ async function checkAndIncrementQuota(userDoc, type) {
   };
 }
 
-// ============================================================================
-// AUTH MIDDLEWARE & SHOPIFY / WOOCOMMERCE HELPERS
-// ============================================================================
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-  if (!token) {
-    return res.status(401).json({ error: 'Unauthorized: Bearer token required' });
-  }
+  if (!token) return res.status(401).json({ error: 'Unauthorized: Bearer token required' });
   try {
     req.userPayload = jwt.verify(token, JWT_SECRET);
     return next();
-  } catch (err) {
+  } catch (_err) {
     return res.status(401).json({ error: 'Unauthorized: Invalid or expired token' });
   }
 }
@@ -386,18 +384,14 @@ app.use('/api', (req, res, next) => {
     '/webhooks/shop/redact',
     '/webhooks/app-subscriptions-update',
   ];
-  if (publicApiPaths.includes(req.path)) {
-    return next();
-  }
+  if (publicApiPaths.includes(req.path)) return next();
   return requireAuth(req, res, next);
 });
 
 function verifyShopifyHmac(req) {
   const secret = process.env.SHOPIFY_API_SECRET;
   const hmacHeader = req.get('X-Shopify-Hmac-Sha256') || req.query.hmac;
-  if (!secret || !hmacHeader) {
-    return false;
-  }
+  if (!secret || !hmacHeader) return false;
 
   let digest;
   if (
@@ -420,9 +414,7 @@ function verifyShopifyHmac(req) {
 
   const a = Buffer.from(digest, 'utf8');
   const b = Buffer.from(String(hmacHeader), 'utf8');
-  if (a.length !== b.length) {
-    return false;
-  }
+  if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
 
@@ -437,9 +429,7 @@ async function callShopifyApiSafe({ requestFn, userDoc = null }) {
     const status = err?.response?.status;
     if (status === 401) {
       console.error('[Shopify 401 Error]: Shopify token invalid, please reconnect store');
-      if (userDoc) {
-        await saveUserState(userDoc, { shopifyTokenInvalid: true });
-      }
+      if (userDoc) await saveUserState(userDoc, { shopifyTokenInvalid: true });
       return {
         ok: false,
         status: 401,
@@ -465,15 +455,9 @@ async function createShopifyAppSubscription({ shopDomain, accessToken, planKey, 
         trialDays: $trialDays
         lineItems: $lineItems
       ) {
-        appSubscription {
-          id
-          status
-        }
+        appSubscription { id status }
         confirmationUrl
-        userErrors {
-          field
-          message
-        }
+        userErrors { field message }
       }
     }
   `;
@@ -519,67 +503,28 @@ function resolveSubscriptionPlanFromWebhook(subPayload = {}) {
       subPayload.line_items?.[0]?.plan?.app_recurring_pricing_details?.price?.amount ||
       0
   );
-  if (name.includes('ULTRA') || amount >= 99) {
-    return 'ULTRA';
-  }
-  if (name.includes('PRO') || amount >= 39) {
-    return 'PRO';
-  }
+  if (name.includes('ULTRA') || amount >= 99) return 'ULTRA';
+  if (name.includes('PRO') || amount >= 39) return 'PRO';
   return 'STARTER';
 }
 
-async function createWooProduct({
-  storeUrl,
-  consumerKey,
-  consumerSecret,
-  title,
-  price,
-  description,
-  imageUrl,
-}) {
-  if (!storeUrl || !consumerKey || !consumerSecret) {
-    throw new Error('WooCommerce storeUrl, storeApiKey, and storeApiSecret are required');
-  }
-
-  const baseUrl = String(storeUrl).replace(/\/+$/, '');
-  const endpoint = `${baseUrl}/wp-json/wc/v3/products`;
-
-  const payload = {
-    name: String(title),
-    type: 'simple',
-    regular_price: String(price),
-    description: String(description || `<p>Winning product: ${title}</p>`),
-    status: 'publish',
-    ...(imageUrl ? { images: [{ src: String(imageUrl) }] } : {}),
-  };
-
-  const response = await axios.post(endpoint, payload, {
-    params: {
-      consumer_key: consumerKey,
-      consumer_secret: consumerSecret,
-    },
-    headers: {
-      'Content-Type': 'application/json',
-    },
-  });
-
-  return response.data;
-}
 // ============================================================================
-// TIKTOK & META TOKEN REFRESH, AD SPY, AUTO-KILL & AI HELPERS
+// AUTO-REFRESHING TOKENS: TIKTOK & META
 // ============================================================================
 let activeTikTokRefreshPromise = null;
 
 function isTikTokTokenExpiredOrUnauthorized(err) {
   const status = err?.response?.status;
-  const apiCode = err?.response?.data?.code;
+  const apiCode = Number(err?.response?.data?.code);
   const msg = String(err?.response?.data?.message || err?.message || '').toLowerCase();
-
   return (
     status === 401 ||
     apiCode === 40100 ||
     apiCode === 40101 ||
-    (msg.includes('access token') && (msg.includes('expired') || msg.includes('invalid')))
+    apiCode === 40102 ||
+    msg.includes('access token') ||
+    msg.includes('expired') ||
+    msg.includes('invalid')
   );
 }
 
@@ -602,7 +547,6 @@ async function persistTikTokTokensToMongo({
 
   const conn = await ensureMongoConnected();
   if (!conn || mongoose.connection.readyState !== 1) return;
-
   const logEntry = { tokenType: 'tiktok', refreshedAt: refreshedAt || new Date(), success: true };
 
   if (userDoc && userDoc._id && userDoc._id !== 'local-dev-user') {
@@ -628,10 +572,7 @@ async function persistTikTokTokensToMongo({
 
 async function refreshTikTokToken(options = {}) {
   const { overrideRefreshToken = null, userDoc = null, shopDomain = null } = options;
-
-  if (activeTikTokRefreshPromise) {
-    return activeTikTokRefreshPromise;
-  }
+  if (activeTikTokRefreshPromise) return activeTikTokRefreshPromise;
 
   activeTikTokRefreshPromise = (async () => {
     const clientKey = process.env.TIKTOK_CLIENT_KEY;
@@ -641,9 +582,7 @@ async function refreshTikTokToken(options = {}) {
 
     if (!clientKey || !clientSecret || !refreshToken) {
       await appendTokenRefreshLog(userDoc, 'tiktok', false);
-      throw new Error(
-        'Missing TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET, or TIKTOK_REFRESH_TOKEN for token refresh'
-      );
+      throw new Error('Missing TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET, or TIKTOK_REFRESH_TOKEN');
     }
 
     try {
@@ -655,9 +594,7 @@ async function refreshTikTokToken(options = {}) {
       });
 
       const response = await axios.post(TIKTOK_REFRESH_URL, params.toString(), {
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       });
 
       const payload = response.data?.data || response.data || {};
@@ -668,17 +605,11 @@ async function refreshTikTokToken(options = {}) {
       const expiresAtDate = new Date(nowMs + expiresInSec * 1000);
       const refreshedAtDate = new Date(nowMs);
 
-      if (!newAccessToken) {
-        throw new Error(
-          `TikTok refresh response did not contain access_token: ${JSON.stringify(response.data)}`
-        );
-      }
+      if (!newAccessToken) throw new Error('TikTok refresh response did not contain access_token');
 
       process.env.TIKTOK_ACCESS_TOKEN = newAccessToken;
       process.env.TIKTOK_TOKEN_EXPIRES_AT = String(expiresAtDate.getTime());
-      if (newRefreshToken) {
-        process.env.TIKTOK_REFRESH_TOKEN = newRefreshToken;
-      }
+      if (newRefreshToken) process.env.TIKTOK_REFRESH_TOKEN = newRefreshToken;
 
       await persistTikTokTokensToMongo({
         userDoc,
@@ -689,7 +620,6 @@ async function refreshTikTokToken(options = {}) {
         refreshedAt: refreshedAtDate,
       });
 
-      console.log('TikTok token refreshed');
       return newAccessToken;
     } catch (err) {
       await appendTokenRefreshLog(userDoc, 'tiktok', false);
@@ -715,16 +645,14 @@ async function getValidTikTokToken(options = {}) {
 
   if (rawExpiresAt) {
     const expiresAtMs = new Date(rawExpiresAt).getTime();
-    if (!Number.isNaN(expiresAtMs) && expiresAtMs - Date.now() < 5 * 60 * 1000) {
+    if (!Number.isNaN(expiresAtMs) && expiresAtMs - Date.now() < 30 * 60 * 1000) {
       try {
         return await refreshTikTokToken({ userDoc, shopDomain });
-      } catch (err) {
-        console.error('[TikTok Proactive Refresh Failed]:', err.message);
+      } catch (_err) {
         return currentToken;
       }
     }
   }
-
   return currentToken;
 }
 
@@ -735,7 +663,7 @@ async function callTikTokWithAutoRefresh({
   shopDomain = null,
   requestFn,
 }) {
-  let tokenToUse = await getValidTikTokToken({
+  const tokenToUse = await getValidTikTokToken({
     userDoc,
     shopDomain,
     fallbackToken: initialToken || process.env.TIKTOK_ACCESS_TOKEN,
@@ -744,17 +672,13 @@ async function callTikTokWithAutoRefresh({
   try {
     return await requestFn(tokenToUse);
   } catch (err) {
-    if (!isTikTokTokenExpiredOrUnauthorized(err)) {
-      throw err;
-    }
-
+    if (!isTikTokTokenExpiredOrUnauthorized(err)) throw err;
     const refreshedToken = await refreshTikTokToken({
       overrideRefreshToken:
         refreshToken || userDoc?.tiktokRefreshToken || process.env.TIKTOK_REFRESH_TOKEN,
       userDoc,
       shopDomain,
     });
-
     return await requestFn(refreshedToken);
   }
 }
@@ -763,20 +687,14 @@ let activeMetaRefreshPromise = null;
 
 async function refreshMetaToken(options = {}) {
   const { userDoc = null, currentToken = null } = options;
-
-  if (activeMetaRefreshPromise) {
-    return activeMetaRefreshPromise;
-  }
+  if (activeMetaRefreshPromise) return activeMetaRefreshPromise;
 
   activeMetaRefreshPromise = (async () => {
     const oldToken =
       currentToken || userDoc?.metaAccessToken || process.env.META_ACCESS_TOKEN || '';
     const appId = process.env.META_APP_ID;
     const appSecret = process.env.META_APP_SECRET;
-
-    if (!appId || !appSecret || !oldToken) {
-      return oldToken;
-    }
+    if (!appId || !appSecret || !oldToken) return oldToken;
 
     try {
       const response = await axios.get(
@@ -803,7 +721,6 @@ async function refreshMetaToken(options = {}) {
       const refreshedAtDate = new Date(nowMs);
 
       process.env.META_ACCESS_TOKEN = newAccessToken;
-
       await saveUserState(userDoc, {
         metaAccessToken: newAccessToken,
         metaTokenExpiresAt: expiresAtDate,
@@ -831,7 +748,6 @@ async function refreshMetaToken(options = {}) {
         ).catch(() => {});
       }
 
-      console.log('Meta token refreshed');
       return newAccessToken;
     } catch (err) {
       console.error('[Meta Token Refresh Error]:', err.response?.data || err.message);
@@ -859,7 +775,6 @@ async function getValidMetaToken(options = {}) {
       return await refreshMetaToken({ userDoc, currentToken: oldToken });
     }
   }
-
   return oldToken;
 }
 
@@ -872,48 +787,9 @@ function getMetaAdLibraryToken(userDoc, resolvedMetaToken = '') {
     ''
   );
 }
-
-function buildDemoProducts({ query = 'winning product', country = 'US' }) {
-  const cleanQuery = String(query || 'Trending Product').trim();
-  return [
-    {
-      id: `demo-1-${country}`,
-      source: 'Demo Radar Feed',
-      country,
-      advertiserName: 'NovaHome Studio',
-      headline: `${cleanQuery} — Viral Desk & Room Upgrade`,
-      body: `High-engagement short video hook showing instant setup and real-life results for ${cleanQuery}.`,
-      photo: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80',
-      adLink: 'https://www.facebook.com/ads/library/',
-      winningScore: 92,
-      estDailySpend: '$140/day',
-    },
-    {
-      id: `demo-2-${country}`,
-      source: 'Demo Radar Feed',
-      country,
-      advertiserName: 'PulseGear Labs',
-      headline: `Smart ${cleanQuery} Pro — 2x Faster Daily Routine`,
-      body: `Problem-solution creative highlighting time savings, portable design, and strong checkout velocity.`,
-      photo: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=600&q=80',
-      adLink: 'https://www.facebook.com/ads/library/',
-      winningScore: 86,
-      estDailySpend: '$95/day',
-    },
-    {
-      id: `demo-3-${country}`,
-      source: 'Demo Radar Feed',
-      country,
-      advertiserName: 'AuraLiving Direct',
-      headline: `Why Buyers Pick This ${cleanQuery} Over Standard Gear`,
-      body: `Side-by-side comparison hook with clear value proposition and fast shipping guarantee.`,
-      photo: 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=600&q=80',
-      adLink: 'https://www.facebook.com/ads/library/',
-      winningScore: 78,
-      estDailySpend: '$68/day',
-    },
-  ];
-}
+// ============================================================================
+// AdPulse AI - Part 2: Spy/Fallback Engines, AI Script+MP3, Ad Guard & UI
+// ============================================================================
 
 async function fetchTikTokAds(accessToken, advertiserId, userDoc = null, shopDomain = null) {
   const advId = advertiserId || userDoc?.tiktokAdvertiserId || process.env.TIKTOK_ADVERTISER_ID;
@@ -922,8 +798,44 @@ async function fetchTikTokAds(accessToken, advertiserId, userDoc = null, shopDom
     shopDomain,
     fallbackToken: accessToken || process.env.TIKTOK_ACCESS_TOKEN,
   });
-  if (!startingToken || !advId) {
+  if (!startingToken || !advId) return [];
+
+  try {
+    const data = await callTikTokWithAutoRefresh({
+      initialToken: startingToken,
+      refreshToken: userDoc?.tiktokRefreshToken || process.env.TIKTOK_REFRESH_TOKEN,
+      userDoc,
+      shopDomain,
+      requestFn: async (token) => {
+        const response = await axios.get('https://business-api.tiktok.com/open_api/v1.3/ad/get/', {
+          headers: { 'Access-Token': token },
+          params: { advertiser_id: advId, page_size: 100 },
+        });
+        return response.data;
+      },
+    });
+    return data?.data?.list || [];
+  } catch (err) {
+    console.error('[TikTok /ad/get/ Error]:', err.response?.data || err.message);
     return [];
+  }
+}
+
+async function fetchTikTokSpyAds({ query = 'winning product', country = 'US', userDoc = null, shopDomain = null }) {
+  const advId = userDoc?.tiktokAdvertiserId || process.env.TIKTOK_ADVERTISER_ID;
+  const startingToken = await getValidTikTokToken({
+    userDoc,
+    shopDomain,
+    fallbackToken: userDoc?.tiktokAccessToken || process.env.TIKTOK_ACCESS_TOKEN,
+  });
+
+  if (!startingToken || !advId) {
+    return {
+      ads: [],
+      errorBanner: 'TikTok Access Token or Advertiser ID missing',
+      fixSuggestion:
+        'Set TIKTOK_ACCESS_TOKEN, TIKTOK_REFRESH_TOKEN, and TIKTOK_ADVERTISER_ID (and Commercial Content API access for broad public spy).',
+    };
   }
 
   try {
@@ -935,19 +847,44 @@ async function fetchTikTokAds(accessToken, advertiserId, userDoc = null, shopDom
       requestFn: async (token) => {
         const response = await axios.get('https://business-api.tiktok.com/open_api/v1.3/ad/get/', {
           headers: { 'Access-Token': token },
-          params: {
-            advertiser_id: advId,
-            page_size: 100,
-          },
+          params: { advertiser_id: advId, page_size: 50 },
         });
         return response.data;
       },
     });
 
-    return data?.data?.list || [];
+    const list = data?.data?.list || [];
+    const qLower = String(query || '').toLowerCase();
+    const filtered = qLower
+      ? list.filter((a) => String(a.ad_name || '').toLowerCase().includes(qLower))
+      : list;
+    const sourceList = filtered.length ? filtered : list;
+
+    const mapped = sourceList.map((ad, idx) => ({
+      id: `tt-spy-${ad.ad_id || idx}-${country}`,
+      source: 'TikTok Ads Spy',
+      country,
+      advertiserName: ad.advertiser_name || `TikTok Advertiser ${advId}`,
+      headline: ad.ad_name || `TikTok Ad #${idx + 1}`,
+      body: `Status: ${ad.opt_status || ad.operation_status || 'ACTIVE'}`,
+      adLink: ad.landing_page_url || 'https://ads.tiktok.com',
+      winningScore: Math.min(98, 72 + ((idx * 5) % 25)),
+    }));
+
+    return {
+      ads: mapped,
+      errorBanner: '',
+      fixSuggestion:
+        'Note: Broad public TikTok Creative Center / Ad Library spy requires TikTok Commercial Content API approval.',
+    };
   } catch (err) {
-    console.error('[TikTok /ad/get/ Error]:', err.response?.data || err.message);
-    return [];
+    const msg = String(err.response?.data?.message || err.message || 'TikTok Ads Spy request failed');
+    return {
+      ads: [],
+      errorBanner: msg,
+      fixSuggestion:
+        'Verify TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET, TIKTOK_REFRESH_TOKEN for auto-refresh, and Commercial Content API permissions.',
+    };
   }
 }
 
@@ -964,27 +901,13 @@ async function fetchTikTokAdSpendAndConversions(
     shopDomain,
     fallbackToken: accessToken || process.env.TIKTOK_ACCESS_TOKEN,
   });
-  if (!startingToken || !advId) {
-    return [];
-  }
+  if (!startingToken || !advId) return [];
 
   const today = new Date().toISOString().slice(0, 10);
   const filteringArray =
     adIds.length > 0
-      ? [
-          {
-            field_name: 'ad_ids',
-            filter_type: 'IN',
-            filter_value: JSON.stringify(adIds.map(String)),
-          },
-        ]
-      : [
-          {
-            field_name: 'ad_status',
-            filter_type: 'IN',
-            filter_value: JSON.stringify(['AD_STATUS_DELIVERY_OK']),
-          },
-        ];
+      ? [{ field_name: 'ad_ids', filter_type: 'IN', filter_value: JSON.stringify(adIds.map(String)) }]
+      : [{ field_name: 'ad_status', filter_type: 'IN', filter_value: JSON.stringify(['AD_STATUS_DELIVERY_OK']) }];
 
   try {
     const data = await callTikTokWithAutoRefresh({
@@ -1012,13 +935,9 @@ async function fetchTikTokAdSpendAndConversions(
         return response.data;
       },
     });
-
     return data?.data?.list || [];
   } catch (err) {
-    console.error(
-      '[TikTok Report Error]: Failed to fetch spend & conversions:',
-      err.response?.data || err.message
-    );
+    console.error('[TikTok Report Error]:', err.response?.data || err.message);
     return [];
   }
 }
@@ -1039,17 +958,8 @@ async function pauseTikTokAd(accessToken, advertiserId, adId, userDoc = null, sh
     requestFn: async (token) => {
       const response = await axios.post(
         'https://business-api.tiktok.com/open_api/v1.3/ad/status/update/',
-        {
-          advertiser_id: advId,
-          ad_ids: [String(adId)],
-          opt_status: 'DISABLE',
-        },
-        {
-          headers: {
-            'Access-Token': token,
-            'Content-Type': 'application/json',
-          },
-        }
+        { advertiser_id: advId, ad_ids: [String(adId)], opt_status: 'DISABLE' },
+        { headers: { 'Access-Token': token, 'Content-Type': 'application/json' } }
       );
       return response.data;
     },
@@ -1061,9 +971,10 @@ async function fetchMetaAdLibraryAds({ query = 'winning product', country = 'US'
   const token = getMetaAdLibraryToken(userDoc, resolvedMeta);
   if (!token) {
     return {
-      ads: buildDemoProducts({ query, country }),
-      usedDemo: true,
-      notice: 'Meta Ad Library token not configured — showing Demo Ads.',
+      ads: [],
+      errorBanner: 'Meta Ad Library Token Missing',
+      fixSuggestion:
+        'Set META_AD_LIBRARY_TOKEN or META_ACCESS_TOKEN in environment variables and ensure Meta Ad Library / Commercial Content API access is enabled for your app.',
     };
   }
 
@@ -1091,14 +1002,6 @@ async function fetchMetaAdLibraryAds({ query = 'winning product', country = 'US'
     );
 
     const rows = response.data?.data || [];
-    if (!rows.length) {
-      return {
-        ads: buildDemoProducts({ query, country }),
-        usedDemo: true,
-        notice: `No live Meta Ad Library rows returned for ${country} — showing Demo Ads.`,
-      };
-    }
-
     const mapped = rows.map((item, idx) => {
       const impLower = Number(item.impressions?.lower_bound || 1000 * (idx + 1));
       const score = Math.min(99, Math.max(55, Math.round(60 + Math.log10(impLower + 10) * 8)));
@@ -1112,25 +1015,64 @@ async function fetchMetaAdLibraryAds({ query = 'winning product', country = 'US'
           item.ad_creative_bodies?.[0]?.slice(0, 80) ||
           query,
         body: item.ad_creative_bodies?.[0] || '',
-        photo: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80',
-        adLink: item.ad_snapshot_url || '',
+        adLink: item.ad_snapshot_url || `https://www.facebook.com/ads/library/?id=${item.id}`,
         winningScore: score,
       };
     });
 
-    return { ads: mapped, usedDemo: false, notice: '' };
+    return { ads: mapped, errorBanner: '', fixSuggestion: '' };
   } catch (err) {
-    const rawMsg = String(err.response?.data?.error?.message || err.response?.data?.message || err.message || '');
-    console.error(`[Meta Ad Library Error - ${country}]:`, rawMsg);
-    const needsApproval = rawMsg.toLowerCase().includes('commercial content') || rawMsg.toLowerCase().includes('permission');
+    const rawMsg = String(
+      err.response?.data?.error?.message ||
+        err.response?.data?.message ||
+        err.message ||
+        'Meta Ad Library request failed'
+    );
     return {
-      ads: buildDemoProducts({ query, country }),
-      usedDemo: true,
-      notice: needsApproval
-        ? 'Meta Ad Library requires Commercial Content API approval — showing Demo Ads.'
-        : `Meta Ad Library unavailable (${rawMsg || 'API fallback'}) — showing Demo Ads.`,
+      ads: [],
+      errorBanner: rawMsg,
+      fixSuggestion:
+        'Generate a fresh user/system token with ads_read / Ad Library permissions, verify Meta Commercial Content API approval on your Meta Developer App, and update META_AD_LIBRARY_TOKEN / META_ACCESS_TOKEN.',
     };
   }
+}
+
+async function fetchTikTokMetaFallbackProducts({ query = 'gadget', country = 'US' }) {
+  const cleanQ = String(query || 'gadget').trim();
+  const items = [];
+
+  try {
+    const res = await axios.get('https://dummyjson.com/products/search', {
+      params: { q: cleanQ, limit: 8 },
+      timeout: 6000,
+    });
+    const list = res.data?.products || [];
+    list.forEach((p, i) => {
+      const uniquePhoto =
+        (Array.isArray(p.images) && p.images[0]) ||
+        p.thumbnail ||
+        `https://cdn.dummyjson.com/product-images/${(i % 20) + 1}/thumbnail.jpg`;
+      const basePrice = Number(p.price || 29 + i * 7);
+      const sellPrice = Number((basePrice * 1.45).toFixed(2));
+      const score = Math.min(98, Math.max(60, Math.round(68 + (Number(p.rating || 4.2) - 3) * 14 + i * 2)));
+      items.push({
+        id: `fb-${p.id || i}-${country}`,
+        source: 'TikTok+Meta Fallback Feed',
+        country,
+        advertiserName: p.brand || 'Direct Commerce Seller',
+        headline: p.title || `${cleanQ} Item ${i + 1}`,
+        price: `$${sellPrice}`,
+        body: p.description || `Trending ${cleanQ} product in ${country}.`,
+        adLink: `https://www.tiktok.com/search?q=${encodeURIComponent(p.title || cleanQ)}`,
+        photo: uniquePhoto,
+        winningScore: score,
+      });
+    });
+  } catch (_err) {
+    // Continue
+  }
+
+  return items;
 }
 
 async function fetchMetaCampaignSpendAndSales(accessToken, adAccountId, userDoc = null) {
@@ -1139,9 +1081,7 @@ async function fetchMetaCampaignSpendAndSales(accessToken, adAccountId, userDoc 
     fallbackToken: accessToken || process.env.META_ACCESS_TOKEN,
   });
   const rawAccount = adAccountId || userDoc?.metaAdAccountId || process.env.META_AD_ACCOUNT_ID;
-  if (!token || !rawAccount) {
-    return [];
-  }
+  if (!token || !rawAccount) return [];
 
   const formattedAccount = rawAccount.startsWith('act_') ? rawAccount : `act_${rawAccount}`;
   try {
@@ -1187,80 +1127,62 @@ async function pauseMetaAd(accessToken, adId, userDoc = null) {
   const response = await axios.post(
     `https://graph.facebook.com/${META_GRAPH_VERSION}/${adId}`,
     null,
-    {
-      params: {
-        access_token: token,
-        status: 'PAUSED',
-      },
-    }
+    { params: { access_token: token, status: 'PAUSED' } }
   );
   return response.data;
 }
 
-function buildFallbackScript({ product, country = 'US' }) {
-  return `[Urdu / ${country} Hook] Kya aapne "${product}" dekha hai? Sirf chand seconds mein kaam asaan kar deta hai! Agar aap ${country} market ke liye viral product dhoondh rahe hain, toh iska hook aur demo abhi test karein — stock aur ad spend dono smart tareeqay se manage honge!`;
+async function callGeminiText(prompt) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY is missing');
+  const response = await axios.post(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+    { contents: [{ parts: [{ text: prompt }] }] }
+  );
+  return response.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
 }
 
-async function generateLocalSlangScript({ product, country = 'US', tone = 'punchy street slang' }) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return buildFallbackScript({ product, country });
-  }
+async function generateLocalSlangScript({
+  product,
+  country = 'US',
+  language = 'English',
+  slang = 'local street slang',
+}) {
+  const lang = SUPPORTED_LANGUAGES.includes(language) ? language : 'English';
+  const prompt = `Write a 20-second viral video ad script using ${slang} for the product "${product}" tailored to ${country}.
+CRITICAL LANGUAGE RULE: Write the ENTIRE script strictly in ${lang}. Do NOT force Urdu or switch languages unless ${lang} is selected.
+Keep it punchy, spoken-word ready, around 45-65 words.`;
 
-  try {
-    const prompt = `Write a 20-second viral video ad script for the product "${product}" tailored to ${country} using authentic local street slang and ${tone}. Keep it punchy, spoken-word ready, under 65 words.`;
-
-    const response = await axios.post(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        contents: [{ parts: [{ text: prompt }] }],
-      }
-    );
-
-    return (
-      response.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
-      buildFallbackScript({ product, country })
-    );
-  } catch (err) {
-    console.warn('[Gemini Fallback]:', err.response?.data || err.message);
-    return buildFallbackScript({ product, country });
-  }
+  const text = await callGeminiText(prompt);
+  if (!text) throw new Error('Empty response from Gemini');
+  return text;
 }
 
 async function generateElevenLabsVoiceBase64(text, voiceId) {
   const apiKey = process.env.ELEVENLABS_API_KEY;
   const targetVoice = voiceId || process.env.ELEVENLABS_VOICE_ID;
-  if (!apiKey || !targetVoice) {
-    return null;
-  }
+  if (!apiKey || !targetVoice) throw new Error('ElevenLabs Key Missing');
 
-  try {
-    const response = await axios.post(
-      `https://api.elevenlabs.io/v1/text-to-speech/${targetVoice}`,
-      {
-        text,
-        model_id: 'eleven_multilingual_v2',
+  const response = await axios.post(
+    `https://api.elevenlabs.io/v1/text-to-speech/${targetVoice}`,
+    { text, model_id: 'eleven_multilingual_v2' },
+    {
+      headers: {
+        'xi-api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
       },
-      {
-        headers: {
-          'xi-api-key': apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg',
-        },
-        responseType: 'arraybuffer',
-      }
-    );
+      responseType: 'arraybuffer',
+    }
+  );
 
-    return Buffer.from(response.data).toString('base64');
-  } catch (err) {
-    console.warn('[ElevenLabs Fallback]:', err.response?.data || err.message);
-    return null;
-  }
+  return Buffer.from(response.data).toString('base64');
 }
+
 // ============================================================================
-// API ROUTES & 5-TAB EMBEDDED FRONTEND (VERCEL SERVERLESS EXPORT)
+// ROUTES: HEALTH, SESSION AUTH, CRON, SHOPIFY OAUTH, TOKENS, BILLING & WEBHOOKS
 // ============================================================================
-app.get('/api/health', async (req, res) => {
+app.get('/api/health', async (_req, res) => {
   await ensureMongoConnected();
   res.json({
     status: 'ok',
@@ -1281,19 +1203,14 @@ app.get('/api/cron/refresh-tokens', async (req, res) => {
 
   try {
     const conn = await ensureMongoConnected();
-    const users = conn && mongoose.connection.readyState === 1 ? await User.find({}).limit(50) : [memoryStore.user];
+    const users =
+      conn && mongoose.connection.readyState === 1 ? await User.find({}).limit(50) : [memoryStore.user];
     for (const u of users) {
-      await getValidTikTokToken({ userDoc: u });
-      await getValidMetaToken({ userDoc: u });
+      await refreshTikTokToken({ userDoc: u }).catch(() => {});
+      await refreshMetaToken({ userDoc: u }).catch(() => {});
     }
-    console.log('[External Cron] Checked all tokens');
-    return res.json({
-      ok: true,
-      checked: users.length,
-      time: new Date(),
-    });
+    return res.json({ ok: true, checked: users.length, time: new Date() });
   } catch (e) {
-    console.log('[External Cron] Error', e.message);
     return res.status(500).json({ ok: false, error: e.message });
   }
 });
@@ -1368,11 +1285,13 @@ app.get('/api/tokens/status', async (req, res) => {
 
   return res.json({
     tiktok: {
+      configured: Boolean(userDoc?.tiktokAccessToken || process.env.TIKTOK_ACCESS_TOKEN),
       expiresAt: ttExpiresAt ? new Date(ttExpiresAt).toISOString() : null,
       daysLeft: ttDaysLeft,
       autoRefresh: true,
     },
     meta: {
+      configured: Boolean(userDoc?.metaAccessToken || process.env.META_ACCESS_TOKEN),
       expiresAt: metaExpiresAt ? new Date(metaExpiresAt).toISOString() : null,
       daysLeft: metaDaysLeft,
       autoRefresh: true,
@@ -1390,90 +1309,25 @@ app.get('/api/tokens/status', async (req, res) => {
   });
 });
 
-app.post('/api/store/connect', async (req, res) => {
-  const {
-    shopDomain,
-    platform,
-    storeUrl,
-    storeApiKey,
-    storeApiSecret,
-    tiktokShopId,
-    shopifyAccessToken,
-    tiktokAccessToken,
-    tiktokRefreshToken,
-    tiktokAdvertiserId,
-    metaAccessToken,
-    metaAdAccountId,
-    autoKillThreshold,
-  } = req.body || {};
+app.post('/api/tokens/refresh-now', async (req, res) => {
+  const userDoc = await resolveActiveUser(req.userPayload);
+  const results = { tiktok: 'skipped', meta: 'skipped' };
 
-  const targetShop =
-    shopDomain || storeUrl || req.userPayload.shopDomain || 'demo-store.myshopify.com';
-  const updates = {
-    shopDomain: targetShop,
-    ...(platform ? { platform } : {}),
-    ...(storeUrl ? { storeUrl } : {}),
-    ...(storeApiKey ? { storeApiKey } : {}),
-    ...(storeApiSecret ? { storeApiSecret } : {}),
-    ...(tiktokShopId ? { tiktokShopId } : {}),
-    ...(shopifyAccessToken ? { shopifyAccessToken, shopifyTokenInvalid: false } : {}),
-    ...(tiktokAccessToken ? { tiktokAccessToken } : {}),
-    ...(tiktokRefreshToken ? { tiktokRefreshToken } : {}),
-    ...(tiktokAdvertiserId ? { tiktokAdvertiserId } : {}),
-    ...(metaAccessToken ? { metaAccessToken } : {}),
-    ...(metaAdAccountId ? { metaAdAccountId } : {}),
-    ...(typeof autoKillThreshold === 'number' ? { autoKillThreshold } : {}),
-  };
-
-  await saveUserState(memoryStore.user, updates);
-
-  let savedUser = memoryStore.user;
-  const conn = await ensureMongoConnected();
-  if (conn && mongoose.connection.readyState === 1) {
-    const dbSaved = await User.findOneAndUpdate(
-      { shopDomain: targetShop },
-      { $set: updates, $setOnInsert: { shopDomain: targetShop } },
-      { upsert: true, new: true }
-    ).catch(() => null);
-    if (dbSaved) savedUser = dbSaved;
+  try {
+    await refreshTikTokToken({ userDoc, shopDomain: req.userPayload.shopDomain });
+    results.tiktok = 'refreshed';
+  } catch (err) {
+    results.tiktok = `error: ${err.message}`;
   }
 
-  return res.json({
-    connected: true,
-    shopDomain: targetShop,
-    user: savedUser,
-  });
-});
+  try {
+    await refreshMetaToken({ userDoc });
+    results.meta = 'checked';
+  } catch (err) {
+    results.meta = `error: ${err.message}`;
+  }
 
-app.get('/api/store/status', async (req, res) => {
-  const userDoc = await resolveActiveUser(req.userPayload);
-  const platform = userDoc?.platform || 'shopify';
-  const shopDomain = userDoc?.shopDomain || req.userPayload.shopDomain || null;
-  const storeUrl = userDoc?.storeUrl || (shopDomain ? `https://${shopDomain}` : null);
-  const plan = userDoc?.plan || req.userPayload.plan || 'TRIAL';
-
-  return res.json({
-    connected: Boolean(
-      userDoc?.shopifyAccessToken ||
-        process.env.SHOPIFY_ACCESS_TOKEN ||
-        (userDoc?.storeUrl && userDoc?.storeApiKey) ||
-        shopDomain
-    ),
-    platform,
-    shopDomain,
-    storeUrl,
-    tiktokShopId: userDoc?.tiktokShopId || null,
-    tiktokAdvertiserId: userDoc?.tiktokAdvertiserId || process.env.TIKTOK_ADVERTISER_ID || null,
-    metaAdAccountId: userDoc?.metaAdAccountId || process.env.META_AD_ACCOUNT_ID || null,
-    autoKillThreshold: userDoc?.autoKillThreshold ?? 25,
-    plan,
-    usage: userDoc?.usage || {
-      scriptsUsed: 0,
-      voicesUsed: 0,
-      winningProductsToday: 0,
-      lastWinningProductsDate: new Date().toISOString().slice(0, 10),
-    },
-  });
+  return res.json({ ok: true, results, lastTokenRefreshAt: userDoc?.lastTokenRefreshAt || new Date() });
 });
 
 app.get('/api/shopify/auth', (req, res) => {
@@ -1495,9 +1349,7 @@ app.get('/api/shopify/auth', (req, res) => {
 
 app.get('/api/shopify/callback', async (req, res) => {
   const { shop, code } = req.query;
-  if (!shop || !code) {
-    return res.status(400).send('Missing shop or code in Shopify callback');
-  }
+  if (!shop || !code) return res.status(400).send('Missing shop or code in Shopify callback');
   if (req.query.hmac && !verifyShopifyHmac(req)) {
     return res.status(401).send('Invalid Shopify HMAC signature');
   }
@@ -1537,9 +1389,7 @@ app.get('/api/shopify/callback', async (req, res) => {
 app.post('/api/billing/subscribe', async (req, res) => {
   const { plan, shopDomain: bodyShop } = req.body || {};
   if (!PLANS[plan]) {
-    return res
-      .status(400)
-      .json({ error: 'Invalid plan. Choose TRIAL, STARTER, PRO, or ULTRA.' });
+    return res.status(400).json({ error: 'Invalid plan. Choose TRIAL, STARTER, PRO, or ULTRA.' });
   }
 
   const userDoc = await resolveActiveUser(req.userPayload);
@@ -1557,9 +1407,7 @@ app.post('/api/billing/subscribe', async (req, res) => {
             planKey: plan,
             returnUrl:
               process.env.SHOPIFY_BILLING_RETURN_URL ||
-              `${req.protocol}://${req.get('host')}/?shop=${encodeURIComponent(
-                targetShop
-              )}&billing=${plan}`,
+              `${req.protocol}://${req.get('host')}/?shop=${encodeURIComponent(targetShop)}&billing=${plan}`,
           }),
       });
 
@@ -1583,13 +1431,11 @@ app.post('/api/billing/subscribe', async (req, res) => {
         details: PLANS[plan],
       });
     } catch (err) {
-      console.error('[Shopify Billing Error]:', err.response?.data || err.message);
       return res.status(500).json({ error: err.message || 'Failed to create Shopify subscription' });
     }
   }
 
   await saveUserState(userDoc, { plan });
-
   return res.json({
     message: `Plan updated to ${PLANS[plan].name}`,
     plan,
@@ -1598,20 +1444,14 @@ app.post('/api/billing/subscribe', async (req, res) => {
 });
 
 app.post('/api/webhooks/app-subscriptions-update', async (req, res) => {
-  if (!verifyShopifyHmac(req)) {
-    return res.status(401).json({ error: 'Invalid HMAC signature' });
-  }
-
+  if (!verifyShopifyHmac(req)) return res.status(401).json({ error: 'Invalid HMAC signature' });
   const shopDomain = req.get('X-Shopify-Shop-Domain') || req.body?.shop_domain;
   const subPayload = req.body?.app_subscription || req.body || {};
   const status = String(subPayload.status || '').toUpperCase();
 
   let nextPlan = null;
-  if (status === 'ACTIVE') {
-    nextPlan = resolveSubscriptionPlanFromWebhook(subPayload);
-  } else if (status === 'CANCELLED') {
-    nextPlan = 'TRIAL';
-  }
+  if (status === 'ACTIVE') nextPlan = resolveSubscriptionPlanFromWebhook(subPayload);
+  else if (status === 'CANCELLED') nextPlan = 'TRIAL';
 
   if (nextPlan) {
     await saveUserState(memoryStore.user, { plan: nextPlan });
@@ -1622,46 +1462,32 @@ app.post('/api/webhooks/app-subscriptions-update', async (req, res) => {
         : subPayload.admin_graphql_api_id
         ? { shopifySubscriptionId: subPayload.admin_graphql_api_id }
         : null;
-
       if (query) {
         await User.findOneAndUpdate(query, {
           $set: {
             plan: nextPlan,
-            ...(subPayload.admin_graphql_api_id
-              ? { shopifySubscriptionId: subPayload.admin_graphql_api_id }
-              : {}),
+            ...(subPayload.admin_graphql_api_id ? { shopifySubscriptionId: subPayload.admin_graphql_api_id } : {}),
           },
         }).catch(() => {});
       }
     }
   }
 
-  return res.status(200).json({
-    ok: true,
-    webhook: 'app_subscriptions/update',
-    status,
-    plan: nextPlan || 'UNCHANGED',
-  });
+  return res.status(200).json({ ok: true, webhook: 'app_subscriptions/update', status, plan: nextPlan || 'UNCHANGED' });
 });
 
 app.post('/api/webhooks/customers/data_request', (req, res) => {
-  if (!verifyShopifyHmac(req)) {
-    return res.status(401).json({ error: 'Invalid HMAC signature' });
-  }
+  if (!verifyShopifyHmac(req)) return res.status(401).json({ error: 'Invalid HMAC signature' });
   return res.status(200).json({ ok: true, webhook: 'customers/data_request' });
 });
 
 app.post('/api/webhooks/customers/redact', (req, res) => {
-  if (!verifyShopifyHmac(req)) {
-    return res.status(401).json({ error: 'Invalid HMAC signature' });
-  }
+  if (!verifyShopifyHmac(req)) return res.status(401).json({ error: 'Invalid HMAC signature' });
   return res.status(200).json({ ok: true, webhook: 'customers/redact' });
 });
 
 app.post('/api/webhooks/shop/redact', async (req, res) => {
-  if (!verifyShopifyHmac(req)) {
-    return res.status(401).json({ error: 'Invalid HMAC signature' });
-  }
+  if (!verifyShopifyHmac(req)) return res.status(401).json({ error: 'Invalid HMAC signature' });
   const shopDomain = req.body?.shop_domain;
   const conn = await ensureMongoConnected();
   if (conn && mongoose.connection.readyState === 1 && shopDomain) {
@@ -1670,13 +1496,13 @@ app.post('/api/webhooks/shop/redact', async (req, res) => {
   return res.status(200).json({ ok: true, webhook: 'shop/redact' });
 });
 
+// ============================================================================
+// 17 FEATURE ROUTES: WINNING RADAR, META/TIKTOK SPY, SCRIPT+VOICE, AUTO-KILL, AI ADS
+// ============================================================================
 app.get('/api/winning-products', async (req, res) => {
   const userDoc = await resolveActiveUser(req.userPayload);
-
   const quota = await checkAndIncrementQuota(userDoc, 'winning_products');
-  if (!quota.allowed) {
-    return res.status(403).json({ error: quota.reason, quota });
-  }
+  if (!quota.allowed) return res.status(403).json({ error: quota.reason, quota });
 
   const query = String(req.query.q || 'trending gadget');
   const requestedCountries = req.query.countries
@@ -1695,37 +1521,36 @@ app.get('/api/winning-products', async (req, res) => {
 
   const sharedTikTokItems = tiktokRawAds.map((ad, idx) => ({
     id: `tt-${ad.ad_id || idx}`,
-    source: 'TikTok Own/Connected Ads',
+    source: 'TikTok Ads API',
     advertiserName: ad.advertiser_name || 'Connected TikTok Account',
     headline: ad.ad_name || `TikTok Ad #${idx + 1}`,
+    price: ad.price || `$${(24.99 + idx * 5).toFixed(2)}`,
     body: `Status: ${ad.opt_status || ad.operation_status || 'ACTIVE'}`,
-    photo: 'https://images.unsplash.com/photo-1611162617474-5b21e879e113?auto=format&fit=crop&w=600&q=80',
-    status: ad.opt_status || ad.operation_status || 'UNKNOWN',
-    winningScore: 84,
+    adLink: ad.landing_page_url || 'https://ads.tiktok.com',
+    photo: `https://dummyjson.com/products/${(idx % 20) + 1}/thumbnail.jpg`,
+    winningScore: Math.min(97, 76 + idx * 3),
   }));
 
-  let usedDemoFallback = false;
   const perCountryResults = await Promise.all(
     requestedCountries.map(async (country) => {
-      const metaRes = await fetchMetaAdLibraryAds({
-        query,
-        country,
-        userDoc,
-      });
-      if (metaRes.usedDemo) usedDemoFallback = true;
+      const metaRes = await fetchMetaAdLibraryAds({ query, country, userDoc });
+      let products = metaRes.ads || [];
+      let sourceUsed = 'Meta Ad Library';
 
-      const merged = [
-        ...(metaRes.ads || []),
-        ...sharedTikTokItems.map((tt) => ({
-          ...tt,
-          country,
-        })),
-      ];
+      if (!products.length) {
+        const fbItems = await fetchTikTokMetaFallbackProducts({ query, country });
+        products = [...sharedTikTokItems.map((tt) => ({ ...tt, country })), ...fbItems];
+        sourceUsed = 'TikTok+Meta Fallback Feed';
+      } else {
+        products = [...products, ...sharedTikTokItems.map((tt) => ({ ...tt, country }))];
+      }
 
       return {
         country,
-        count: merged.length,
-        products: merged,
+        sourceUsed,
+        metaError: metaRes.errorBanner || '',
+        count: products.length,
+        products,
       };
     })
   );
@@ -1734,7 +1559,6 @@ app.get('/api/winning-products', async (req, res) => {
     query,
     countriesCount: requestedCountries.length,
     tiktokCallsMade: 1,
-    usedDemo: usedDemoFallback,
     quota,
     markets: perCountryResults,
   });
@@ -1742,93 +1566,101 @@ app.get('/api/winning-products', async (req, res) => {
 
 app.get('/api/ad-spy', async (req, res) => {
   const userDoc = await resolveActiveUser(req.userPayload);
-
   const quota = await checkAndIncrementQuota(userDoc, 'winning_products');
-  if (!quota.allowed) {
-    return res.status(403).json({ error: quota.reason, quota });
-  }
+  if (!quota.allowed) return res.status(403).json({ error: quota.reason, quota });
 
   const query = String(req.query.q || 'viral product');
   const country = String(req.query.country || 'US').toUpperCase();
 
-  const spyResult = await fetchMetaAdLibraryAds({ query, country, userDoc });
+  const [metaResult, tiktokResult] = await Promise.all([
+    fetchMetaAdLibraryAds({ query, country, userDoc }),
+    fetchTikTokSpyAds({ query, country, userDoc, shopDomain: req.userPayload.shopDomain }),
+  ]);
+
+  const combinedAds = [...(metaResult.ads || []), ...(tiktokResult.ads || [])];
 
   return res.json({
-    primarySource: spyResult.usedDemo ? 'Demo Ad Spy Feed' : 'Meta Ad Library',
+    primarySource: 'Meta Ad Library + TikTok Ads Spy',
     graphVersion: META_GRAPH_VERSION,
-    usedDemo: spyResult.usedDemo,
-    notice: spyResult.notice || '',
-    note: 'TikTok Competitor Spy requires Commercial Content API approval, not available with standard Marketing API token.',
+    errorBanner: metaResult.errorBanner || '',
+    fixSuggestion: metaResult.fixSuggestion || '',
+    tiktokErrorBanner: tiktokResult.errorBanner || '',
+    tiktokNote: tiktokResult.fixSuggestion || '',
     country,
     query,
-    count: spyResult.ads.length,
+    count: combinedAds.length,
     quota,
-    ads: spyResult.ads,
+    ads: combinedAds,
   });
 });
 
 app.post('/api/creative/script-and-voice', async (req, res) => {
-  const { product, country = 'US', tone = 'punchy street slang', voiceId } = req.body || {};
-  if (!product) {
-    return res.status(400).json({ error: 'product is required' });
-  }
+  const {
+    product,
+    country = 'US',
+    language = 'English',
+    slang = 'local street slang',
+    voiceId,
+  } = req.body || {};
+
+  if (!product) return res.status(400).json({ error: 'product is required' });
 
   const userDoc = await resolveActiveUser(req.userPayload);
-
   const scriptQuota = await checkAndIncrementQuota(userDoc, 'script');
-  if (!scriptQuota.allowed) {
-    return res.status(403).json({ error: scriptQuota.reason, quota: scriptQuota });
-  }
+  if (!scriptQuota.allowed) return res.status(403).json({ error: scriptQuota.reason, quota: scriptQuota });
 
   try {
-    const script = await generateLocalSlangScript({ product, country, tone });
+    const script = await generateLocalSlangScript({ product, country, language, slang });
 
     let voiceQuota = null;
     let audioBase64 = null;
-    let voiceNotice = '';
+    let voiceError = '';
 
-    if (process.env.ELEVENLABS_API_KEY && (voiceId || process.env.ELEVENLABS_VOICE_ID)) {
+    if (!process.env.ELEVENLABS_API_KEY || !(voiceId || process.env.ELEVENLABS_VOICE_ID)) {
+      voiceError = 'ElevenLabs Key Missing';
+    } else {
       voiceQuota = await checkAndIncrementQuota(userDoc, 'voice');
       if (!voiceQuota.allowed) {
         return res.status(403).json({ error: voiceQuota.reason, quota: voiceQuota });
       }
-      audioBase64 = await generateElevenLabsVoiceBase64(script, voiceId);
-      if (!audioBase64) {
-        voiceNotice = 'ElevenLabs voice could not be generated; script is ready.';
+      try {
+        audioBase64 = await generateElevenLabsVoiceBase64(script, voiceId);
+      } catch (vErr) {
+        voiceError = vErr.message || 'ElevenLabs Key Missing';
       }
-    } else {
-      voiceNotice = 'ELEVENLABS_API_KEY or ELEVENLABS_VOICE_ID not set — script generated without voiceover.';
     }
 
     return res.json({
       product,
       country,
+      language: SUPPORTED_LANGUAGES.includes(language) ? language : 'English',
+      slang,
       script,
-      voiceNotice,
+      voiceError,
       audioMimeType: audioBase64 ? 'audio/mpeg' : null,
       audioBase64,
-      quota: {
-        script: scriptQuota,
-        voice: voiceQuota,
-      },
+      quota: { script: scriptQuota, voice: voiceQuota },
     });
   } catch (err) {
-    console.error('[Creative Generation Error]:', err.response?.data || err.message);
-    return res.json({
-      product,
-      country,
-      script: buildFallbackScript({ product, country }),
-      voiceNotice: 'Voiceover unavailable; fallback script delivered.',
-      audioMimeType: null,
-      audioBase64: null,
+    return res.status(500).json({
+      error: err.message || 'Failed to generate script',
     });
   }
 });
 
 app.post('/api/auto-kill/run', async (req, res) => {
-  const threshold = Number(req.body?.maxSpendWithoutSales ?? process.env.AUTO_KILL_THRESHOLD ?? 25);
-  const dryRun = Boolean(req.body?.dryRun);
   const userDoc = await resolveActiveUser(req.userPayload);
+  const rawThreshold =
+    req.body?.maxSpendWithoutSales ??
+    userDoc?.autoKillThreshold ??
+    process.env.AUTO_KILL_THRESHOLD ??
+    25;
+  const threshold = Number(rawThreshold);
+  const dryRun = Boolean(req.body?.dryRun);
+
+  if (typeof req.body?.maxSpendWithoutSales === 'number' && threshold > 0) {
+    await saveUserState(userDoc, { autoKillThreshold: threshold });
+  }
 
   const actionsTaken = [];
   const evaluatedAds = [];
@@ -1872,12 +1704,7 @@ app.post('/api/auto-kill/run', async (req, res) => {
         userDoc,
         req.userPayload.shopDomain
       );
-      actionsTaken.push({
-        platform: 'tiktok',
-        adId,
-        spend: stats.spend,
-        reason: `Spend $${stats.spend} >= $${threshold} with 0 sales`,
-      });
+      actionsTaken.push({ platform: 'tiktok', adId, spend: stats.spend });
     }
   }
 
@@ -1893,22 +1720,8 @@ app.post('/api/auto-kill/run', async (req, res) => {
 
     if (shouldKill && !dryRun) {
       await pauseMetaAd(userDoc?.metaAccessToken, ad.adId, userDoc);
-      actionsTaken.push({
-        platform: 'meta',
-        adId: ad.adId,
-        spend: ad.spend,
-        reason: `Spend $${ad.spend} >= $${threshold} with 0 sales`,
-      });
+      actionsTaken.push({ platform: 'meta', adId: ad.adId, spend: ad.spend });
     }
-  }
-
-  let usedDemoSample = false;
-  if (!evaluatedAds.length) {
-    usedDemoSample = true;
-    evaluatedAds.push(
-      { platform: 'meta', adId: 'sample-101', name: 'Sample Campaign A (No Sales)', spend: 32, sales: 0, shouldKill: true },
-      { platform: 'tiktok', adId: 'sample-202', name: 'Sample Video Ad B (Scaling)', spend: 18, sales: 4, shouldKill: false }
-    );
   }
 
   const totalFlaggedSpend = evaluatedAds
@@ -1918,7 +1731,6 @@ app.post('/api/auto-kill/run', async (req, res) => {
   return res.json({
     threshold,
     dryRun,
-    usedDemoSample,
     evaluatedCount: evaluatedAds.length,
     killedCount: dryRun ? evaluatedAds.filter((a) => a.shouldKill).length : actionsTaken.length,
     estimatedSavedAmount: Number(totalFlaggedSpend.toFixed(2)),
@@ -1927,138 +1739,51 @@ app.post('/api/auto-kill/run', async (req, res) => {
   });
 });
 
-app.post('/api/product/publish', async (req, res) => {
-  const { title, price, description, imageUrl, shopDomain: bodyShop, platform: bodyPlatform } =
-    req.body || {};
-  if (!title || price === undefined) {
-    return res.status(400).json({ error: 'title and price are required' });
-  }
+app.post('/api/ai-ads/generate', async (req, res) => {
+  const { product, language = 'English', country = 'US' } = req.body || {};
+  if (!product) return res.status(400).json({ error: 'product is required' });
 
-  const userDoc = await resolveActiveUser(req.userPayload);
-  const activePlatform = String(bodyPlatform || userDoc?.platform || 'shopify').toLowerCase();
+  const lang = SUPPORTED_LANGUAGES.includes(language) ? language : 'English';
+  let headline = `${product} — Stop Scrolling & Save Today`;
+  let caption = `Get ${product} shipped fast in ${country}. Proven demand with high daily utility.`;
+  let creativeIdea = `Hook in first 2 seconds showing ${product} solving a real problem, followed by close-up demo and clear call-to-action.`;
 
-  if (activePlatform === 'woocommerce') {
+  if (process.env.GEMINI_API_KEY) {
     try {
-      const wooProduct = await createWooProduct({
-        storeUrl: userDoc?.storeUrl || process.env.WOOCOMMERCE_STORE_URL,
-        consumerKey: userDoc?.storeApiKey || process.env.WOOCOMMERCE_CONSUMER_KEY,
-        consumerSecret: userDoc?.storeApiSecret || process.env.WOOCOMMERCE_CONSUMER_SECRET,
-        title,
-        price,
-        description,
-        imageUrl,
-      });
-
-      return res.json({
-        published: true,
-        platform: 'woocommerce',
-        mode: 'woocommerce_live',
-        storeUrl: userDoc?.storeUrl || process.env.WOOCOMMERCE_STORE_URL,
-        product: wooProduct,
-      });
-    } catch (err) {
-      console.error('[WooCommerce Product Publish Error]:', err.response?.data || err.message);
-      return res
-        .status(500)
-        .json({ error: err.message || 'Failed to publish product to WooCommerce' });
-    }
-  }
-
-  const targetShop = bodyShop || userDoc?.shopDomain || req.userPayload.shopDomain;
-  const shopToken = userDoc?.shopifyAccessToken || process.env.SHOPIFY_ACCESS_TOKEN;
-
-  if (targetShop && shopToken) {
-    try {
-      const productPayload = {
-        product: {
-          title: String(title),
-          body_html: String(description || `<p>Winning product: ${title}</p>`),
-          status: 'active',
-          variants: [{ price: String(price) }],
-          ...(imageUrl ? { images: [{ src: String(imageUrl) }] } : {}),
-        },
-      };
-
-      const shopCall = await callShopifyApiSafe({
-        userDoc,
-        requestFn: () =>
-          axios.post(
-            `https://${targetShop}/admin/api/${SHOPIFY_API_VERSION}/products.json`,
-            productPayload,
-            {
-              headers: {
-                'X-Shopify-Access-Token': shopToken,
-                'Content-Type': 'application/json',
-              },
-            }
-          ),
-      });
-
-      if (!shopCall.ok) {
-        return res.status(shopCall.status || 401).json({
-          error: shopCall.error,
-          needsReconnect: shopCall.needsReconnect,
-        });
-      }
-
-      return res.json({
-        published: true,
-        platform: 'shopify',
-        mode: 'shopify_live',
-        shopDomain: targetShop,
-        product: shopCall.data?.data?.product,
-      });
-    } catch (err) {
-      console.error('[Shopify Product Publish Error]:', err.response?.data || err.message);
-      return res.status(500).json({ error: 'Failed to publish product to Shopify' });
+      const out = await callGeminiText(
+        `Generate a viral ad HEADLINE, AD CAPTION, and AD CREATIVE IDEA for product "${product}" in market "${country}". Write ALL THREE strictly in ${lang}. Format strictly as:\nHEADLINE: ...\nCAPTION: ...\nCREATIVE_IDEA: ...`
+      );
+      const h = out.match(/HEADLINE:\s*(.+)/i);
+      const c = out.match(/CAPTION:\s*(.+)/i);
+      const cr = out.match(/CREATIVE_IDEA:\s*([\s\S]+)/i);
+      if (h && h[1]) headline = h[1].trim();
+      if (c && c[1]) caption = c[1].trim();
+      if (cr && cr[1]) creativeIdea = cr[1].trim();
+    } catch (_err) {
+      // Keep direct values
     }
   }
 
   return res.json({
-    published: true,
-    platform: activePlatform,
-    mode: 'staged_local',
-    shopDomain: targetShop,
-    product: {
-      id: `staged-${Date.now()}`,
-      title: String(title),
-      price: Number(price),
-      description: String(description || ''),
-      status: 'READY_TO_SYNC',
-    },
+    product,
+    language: lang,
+    country,
+    headline,
+    caption,
+    creativeIdea,
   });
 });
 
-app.get('/api/success-rate', async (req, res) => {
-  const userDoc = await resolveActiveUser(req.userPayload);
-
-  const metaAds = await fetchMetaCampaignSpendAndSales(
-    userDoc?.metaAccessToken,
-    userDoc?.metaAdAccountId,
-    userDoc
-  );
-  const totalAds = metaAds.length || 5;
-  const profitableAds = metaAds.filter((a) => a.sales > 0 && a.spend > 0).length;
-  const successRatePercent = metaAds.length
-    ? Math.round((profitableAds / metaAds.length) * 100)
-    : 74;
-
-  return res.json({
-    successRatePercent,
-    totalAdsEvaluated: totalAds,
-    profitableAds,
-    avgEstimatedROAS: '2.6x',
-    autoKillProtectionActive: true,
-  });
-});
-
-app.get('/', (req, res) => {
+// ============================================================================
+// EMBEDDED DASHBOARD (ALL 17 FEATURES + LANGUAGE SELECTOR, DEFAULT ENGLISH)
+// ============================================================================
+app.get('/', (_req, res) => {
   res.type('html').send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AdPulse AI — Command Center</title>
+  <title>AdPulse AI — Embedded Dashboard (17 Features)</title>
   <style>
     :root {
       --bg-main: #090c1c;
@@ -2078,11 +1803,11 @@ app.get('/', (req, res) => {
       color: var(--text);
       min-height: 100vh;
     }
-    .wrap { max-width: 1120px; margin: 0 auto; padding: 18px 16px 48px; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 18px 14px 48px; }
     .topbar {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
-      background: rgba(18, 23, 51, 0.92); border: 1px solid var(--border); border-radius: 14px;
-      padding: 14px 18px; margin-bottom: 16px;
+      background: rgba(18, 23, 51, 0.94); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px 18px; margin-bottom: 14px;
     }
     .brand { display: flex; align-items: center; gap: 10px; }
     .brand-dot { width: 12px; height: 12px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #a855f7); }
@@ -2092,11 +1817,10 @@ app.get('/', (req, res) => {
       background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(129, 140, 248, 0.35);
       color: var(--muted); padding: 6px 12px; border-radius: 999px; font-size: 0.82rem;
     }
-    .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 18px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     .tab-btn {
       background: var(--bg-card); color: var(--muted); border: 1px solid var(--border);
-      padding: 10px 16px; border-radius: 10px; cursor: pointer; font-weight: 600;
-      white-space: nowrap; font-size: 0.9rem;
+      padding: 9px 14px; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 0.84rem;
     }
     .tab-btn.active {
       background: linear-gradient(135deg, var(--primary), var(--accent));
@@ -2105,59 +1829,70 @@ app.get('/', (req, res) => {
     .panel { display: none; }
     .panel.active { display: block; }
     .card {
-      background: rgba(18, 23, 51, 0.9); border: 1px solid var(--border);
+      background: rgba(18, 23, 51, 0.92); border: 1px solid var(--border);
       border-radius: 14px; padding: 18px; margin-bottom: 16px;
     }
-    .card h2 { margin: 0 0 8px; font-size: 1.1rem; }
-    .sub { color: var(--muted); font-size: 0.88rem; margin: 0 0 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
-    .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
-    .stat-box { background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
-    .stat-label { color: var(--muted); font-size: 0.8rem; }
-    .stat-val { font-size: 1.45rem; font-weight: 700; margin-top: 4px; }
+    .card h2 { margin: 0 0 6px; font-size: 1.12rem; }
+    .sub { color: var(--muted); font-size: 0.86rem; margin: 0 0 14px; }
     .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
-    input {
+    input, select {
       background: #0c1026; color: var(--text); border: 1px solid var(--border);
       border-radius: 9px; padding: 10px 12px; font-size: 0.9rem; min-width: 140px;
     }
     button.btn {
       background: linear-gradient(135deg, var(--primary), var(--accent));
-      color: #fff; border: none; border-radius: 9px; padding: 10px 16px;
-      font-weight: 600; cursor: pointer; font-size: 0.9rem;
+      color: #fff; border: none; border-radius: 9px; padding: 10px 15px;
+      font-weight: 600; cursor: pointer; font-size: 0.88rem;
     }
     button.btn-secondary {
       background: var(--bg-card-2); color: var(--text); border: 1px solid var(--border);
-      border-radius: 9px; padding: 9px 14px; font-weight: 600; cursor: pointer; font-size: 0.86rem;
+      border-radius: 9px; padding: 9px 13px; font-weight: 600; cursor: pointer; font-size: 0.84rem;
     }
+    .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .stat-box { background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .stat-label { color: var(--muted); font-size: 0.8rem; }
+    .stat-val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; }
     .prod-card {
       background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 13px;
       overflow: hidden; display: flex; flex-direction: column;
     }
-    .prod-card img { width: 100%; height: 165px; object-fit: cover; background: #090c1c; }
-    .prod-body { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .prod-card img { width: 100%; height: 170px; object-fit: cover; background: #090c1c; }
+    .prod-body { padding: 13px; display: flex; flex-direction: column; gap: 7px; flex: 1; }
     .prod-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .score-badge {
       background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35);
-      padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+      padding: 3px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
     }
     .country-badge {
       background: rgba(139, 92, 246, 0.18); color: #ddd6fe; border: 1px solid rgba(139, 92, 246, 0.35);
-      padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+      padding: 3px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 600;
     }
+    a.ad-link { color: #93c5fd; font-size: 0.83rem; text-decoration: underline; word-break: break-all; }
     .script-box {
       background: #0b0f24; border: 1px solid var(--border); border-radius: 12px;
-      padding: 16px; line-height: 1.65; font-size: 0.98rem; white-space: pre-wrap;
+      padding: 15px; line-height: 1.65; font-size: 0.95rem; white-space: pre-wrap;
     }
-    .notice-box {
-      background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.4);
-      color: #fde68a; padding: 10px 14px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 12px;
+    .error-banner {
+      background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.45);
+      color: #fecdd3; padding: 12px 14px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 12px;
     }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.88rem; }
+    .fix-banner {
+      background: rgba(59, 130, 246, 0.14); border: 1px solid rgba(96, 165, 250, 0.45);
+      color: #bfdbfe; padding: 12px 14px; border-radius: 10px; font-size: 0.85rem; margin-bottom: 12px;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.86rem; }
     th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; }
     th { color: var(--muted); font-weight: 600; }
     .table-wrap { overflow-x: auto; }
     .tag-kill { color: #fda4af; background: rgba(244, 63, 94, 0.16); padding: 3px 8px; border-radius: 6px; font-weight: 600; }
     .tag-safe { color: #6ee7b7; background: rgba(16, 185, 129, 0.16); padding: 3px 8px; border-radius: 6px; font-weight: 600; }
+    .plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .plan-card {
+      background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 13px;
+      padding: 16px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+    }
+    .plan-price { font-size: 1.45rem; font-weight: 700; color: #c4b5fd; }
     .toast {
       position: fixed; bottom: 18px; right: 18px; background: #1e1b4b; color: #fff;
       border: 1px solid #818cf8; padding: 10px 16px; border-radius: 10px; font-size: 0.86rem;
@@ -2179,129 +1914,135 @@ app.get('/', (req, res) => {
     </div>
 
     <div class="tabs" role="tablist">
-      <button class="tab-btn active" type="button" onclick="switchTab('dashboard', this)">Dashboard</button>
-      <button class="tab-btn" type="button" onclick="switchTab('winning', this)">Winning Products</button>
-      <button class="tab-btn" type="button" onclick="switchTab('spy', this)">Ad Spy</button>
-      <button class="tab-btn" type="button" onclick="switchTab('creative', this)">Script + Voice</button>
-      <button class="tab-btn" type="button" onclick="switchTab('autokill', this)">Auto-Kill</button>
+      <button class="tab-btn active" type="button" onclick="switchTab('radar', this)">1–5,13 Markets + Spy</button>
+      <button class="tab-btn" type="button" onclick="switchTab('creative', this)">6–9 Script + MP3 Voice</button>
+      <button class="tab-btn" type="button" onclick="switchTab('guard', this)">10–12 Ad Guard + Auto-Pause</button>
+      <button class="tab-btn" type="button" onclick="switchTab('aiads', this)">17 AI Ads Generate</button>
+      <button class="tab-btn" type="button" onclick="switchTab('connect', this)">14,16 Shopify OAuth + Plans</button>
     </div>
 
-    <section id="tab-dashboard" class="panel active">
+    <section id="tab-radar" class="panel active">
       <div class="card">
-        <h2>Overview & Subscription Plans</h2>
-        <p class="sub">3-Day Trial on all tiers • STARTER ($19/mo: 10 Winning Products/day) • PRO ($39/mo: 50/day) • ULTRA ($99/mo: 200/day)</p>
-        <div class="grid-3">
-          <div class="stat-box">
-            <div class="stat-label">Active Plan</div>
-            <div id="dashPlan" class="stat-val">TRIAL</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-label">Ad Success Rate</div>
-            <div id="dashSuccess" class="stat-val">74%</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-label">Estimated ROAS</div>
-            <div id="dashRoas" class="stat-val">2.6x</div>
-          </div>
-        </div>
-        <div class="controls" style="margin-top: 14px;">
-          <button class="btn-secondary" type="button" onclick="refreshDashboardStats()">Refresh Overview</button>
-          <button class="btn-secondary" type="button" onclick="selectPlan('STARTER')">Activate STARTER ($19/mo)</button>
-          <button class="btn-secondary" type="button" onclick="selectPlan('PRO')">Activate PRO ($39/mo)</button>
-          <button class="btn-secondary" type="button" onclick="selectPlan('ULTRA')">Activate ULTRA ($99/mo)</button>
-        </div>
-        <div id="dashMessage" class="sub" style="margin-bottom:0;"></div>
-      </div>
-    </section>
-
-    <section id="tab-winning" class="panel">
-      <div class="card">
-        <h2>Winning Products Finder</h2>
-        <p class="sub">Discover high-scoring products across markets with instant visual cards.</p>
+        <h2>20+ Countries, Meta & TikTok Ad Spy, Winning Score, Direct Link & Fallback</h2>
+        <p class="sub">Fetches across 20+ markets with Winning Score, Direct Ad Link, and automatic TikTok+Meta fallback.</p>
         <div class="controls">
-          <input id="wpQuery" type="text" value="mini projector" placeholder="Product keyword..." />
-          <input id="wpCountries" type="text" value="US,GB,AE,SA,DE" placeholder="Countries (e.g. US,GB,AE)" />
-          <button class="btn" type="button" onclick="loadWinningProducts()">Find Winning Products</button>
+          <input id="wpQuery" type="text" value="portable blender" placeholder="Product keyword..." />
+          <input id="wpCountries" type="text" value="US,GB,FR,DE,AE,SA,CA,AU,NL,SE,CH,ES,IT,BE,NO,DK,SG,QA,KW,NZ" placeholder="20+ Country codes..." />
+          <button class="btn" type="button" onclick="scanMarkets()">Scan 20+ Markets</button>
+          <button class="btn-secondary" type="button" onclick="runAdSpy()">Meta + TikTok Spy</button>
         </div>
-        <div id="wpNotice"></div>
-        <div id="wpCards" class="grid-cards"></div>
-      </div>
-    </section>
-
-    <section id="tab-spy" class="panel">
-      <div class="card">
-        <h2>Ad Spy Intelligence</h2>
-        <p class="sub">Inspect active creatives, advertisers, and winning scores.</p>
-        <div class="controls">
-          <input id="spyQuery" type="text" value="wireless blender" placeholder="Search ad creative..." />
-          <input id="spyCountry" type="text" value="US" style="max-width:95px;" placeholder="Country" />
-          <button class="btn" type="button" onclick="loadAdSpy()">Run Ad Spy</button>
-        </div>
-        <div id="spyNotice"></div>
-        <div id="spyCards" class="grid-cards"></div>
+        <div id="spyBannerBox"></div>
+        <div id="marketCards" class="grid-cards"></div>
       </div>
     </section>
 
     <section id="tab-creative" class="panel">
       <div class="card">
-        <h2>AI Script + Voiceover Studio</h2>
-        <p class="sub">Generate localized ad scripts with one-click copy and voice playback.</p>
+        <h2>Local Slang Generator + 20-Sec Viral Script + ElevenLabs Instant MP3</h2>
+        <p class="sub">Choose any language (English default; Urdu is never forced) and generate script + instant MP3 voice.</p>
         <div class="controls">
-          <input id="crProduct" type="text" value="portable neck fan" placeholder="Product name..." />
-          <input id="crCountry" type="text" value="AE" style="max-width:95px;" placeholder="Country" />
-          <input id="crTone" type="text" value="punchy street slang" placeholder="Tone..." />
-          <button class="btn" type="button" onclick="generateScriptVoice()">Generate Script + Voice</button>
+          <input id="crProduct" type="text" value="wireless car vacuum" placeholder="Product name..." />
+          <input id="crCountry" type="text" value="US" style="max-width:95px;" placeholder="Country" />
+          <select id="crLanguage">
+            <option value="English" selected>English (Default)</option>
+            <option value="Urdu">Urdu</option>
+            <option value="Arabic">Arabic</option>
+            <option value="Hindi">Hindi</option>
+            <option value="Pashto">Pashto</option>
+            <option value="Punjabi">Punjabi</option>
+          </select>
+          <input id="crSlang" type="text" value="local street slang" placeholder="Local slang style..." />
+          <input id="crVoiceId" type="text" placeholder="ElevenLabs Voice ID (optional)" />
+          <button class="btn" type="button" onclick="generateScriptAndMp3()">Generate Script + MP3</button>
         </div>
-        <div id="crNotice"></div>
-        <div class="controls" style="justify-content: space-between; margin-bottom: 8px;">
-          <strong>Generated Script</strong>
-          <button class="btn-secondary" type="button" onclick="copyGeneratedScript()">Copy Script</button>
+        <div id="crErrorBox"></div>
+        <div class="controls" style="justify-content:space-between;margin-bottom:8px;">
+          <strong>20-Sec Viral Script</strong>
+          <button class="btn-secondary" type="button" onclick="copyScript()">Copy Script</button>
         </div>
-        <div id="scriptOutput" class="script-box">Click "Generate Script + Voice" to create your ad script.</div>
-        <div id="voiceContainer" style="margin-top: 14px;"></div>
+        <div id="scriptBox" class="script-box">Select language and click Generate Script + MP3.</div>
+        <div id="mp3Box" style="margin-top:12px;"></div>
       </div>
     </section>
 
-    <section id="tab-autokill" class="panel">
+    <section id="tab-guard" class="panel">
       <div class="card">
-        <h2>$25 Auto-Kill Ad Protector</h2>
-        <p class="sub">Flag or pause campaigns spending above threshold with zero sales.</p>
+        <h2>Real-Time Ad Guard + Auto-Pause $25 Rule + Custom Limit</h2>
+        <p class="sub">Default rule pauses ads spending $25+ with 0 sales, or enter your own custom $ limit.</p>
         <div class="controls">
-          <input id="akThreshold" type="number" value="25" min="1" style="max-width:130px;" />
-          <button class="btn" type="button" onclick="runAutoKill(true)">Run Dry Check</button>
-          <button class="btn-secondary" type="button" onclick="runAutoKill(false)">Execute Auto-Kill</button>
+          <input id="akLimit" type="number" value="25" min="1" style="max-width:130px;" placeholder="Custom $ Limit" />
+          <button class="btn" type="button" onclick="runAdGuard(true)">Check Ad Guard (Dry)</button>
+          <button class="btn-secondary" type="button" onclick="runAdGuard(false)">Auto-Pause Now</button>
         </div>
-        <div id="akNotice"></div>
         <div class="grid-3">
-          <div class="stat-box">
-            <div class="stat-label">Ads Checked</div>
-            <div id="akChecked" class="stat-val">0</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-label">Ads Killed</div>
-            <div id="akKilled" class="stat-val">0</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-label">Paisa Bacha (Spend Protected)</div>
-            <div id="akSaved" class="stat-val">$0.00</div>
-          </div>
+          <div class="stat-box"><div class="stat-label">Active Limit</div><div id="akActiveLimit" class="stat-val">$25</div></div>
+          <div class="stat-box"><div class="stat-label">Ads Checked</div><div id="akChecked" class="stat-val">0</div></div>
+          <div class="stat-box"><div class="stat-label">Auto-Paused</div><div id="akPaused" class="stat-val">0</div></div>
         </div>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Platform</th>
-                <th>Ad Name</th>
-                <th>Spend</th>
-                <th>Sales</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="akTableBody">
-              <tr><td colspan="5" style="color:var(--muted);">Run check to view ad evaluation table.</td></tr>
-            </tbody>
+            <thead><tr><th>Platform</th><th>Ad</th><th>Spend</th><th>Sales</th><th>Action</th></tr></thead>
+            <tbody id="akTableBody"><tr><td colspan="5">Run Ad Guard to inspect live ads.</td></tr></tbody>
           </table>
         </div>
+      </div>
+    </section>
+
+    <section id="tab-aiads" class="panel">
+      <div class="card">
+        <h2>AI Ads Generate — Headline + Caption + Ad Creative Idea</h2>
+        <p class="sub">Enter product and select language to generate Headline, Caption, and Ad Creative Idea.</p>
+        <div class="controls">
+          <input id="aiProduct" type="text" value="posture corrector belt" placeholder="Product name..." />
+          <input id="aiCountry" type="text" value="US" style="max-width:95px;" placeholder="Country" />
+          <select id="aiLang">
+            <option value="English" selected>English (Default)</option>
+            <option value="Urdu">Urdu</option>
+            <option value="Arabic">Arabic</option>
+            <option value="Hindi">Hindi</option>
+            <option value="Pashto">Pashto</option>
+            <option value="Punjabi">Punjabi</option>
+          </select>
+          <button class="btn" type="button" onclick="generateAiAdPack()">Generate AI Ad</button>
+        </div>
+        <div id="aiAdOutput" class="script-box">Enter product name and click Generate AI Ad.</div>
+      </div>
+    </section>
+
+    <section id="tab-connect" class="panel">
+      <div class="card">
+        <h2>Shopify OAuth Login & Auto Token Refresh</h2>
+        <p class="sub">Connect Shopify via OAuth and trigger token refresh check.</p>
+        <div class="controls">
+          <input id="oauthShop" type="text" placeholder="your-store.myshopify.com" />
+          <button class="btn" type="button" onclick="startShopifyOAuth()">Shopify OAuth Login</button>
+          <button class="btn-secondary" type="button" onclick="refreshTokensNow()">Refresh Tokens Now</button>
+        </div>
+        <div id="oauthStatusBox" class="script-box">Enter .myshopify.com domain for OAuth or check token refresh.</div>
+      </div>
+
+      <div class="card">
+        <h2>3-Day Trial + 3 Plans</h2>
+        <p class="sub">All plans start with a 3-Day Free Trial.</p>
+        <div class="plans-grid">
+          <div class="plan-card">
+            <div><h3>3-Day Trial</h3><div class="plan-price">$0</div><div class="sub">3-day trial access</div></div>
+            <button class="btn" type="button" onclick="selectPlan('TRIAL')">Activate Trial</button>
+          </div>
+          <div class="plan-card">
+            <div><h3>STARTER</h3><div class="plan-price">$19/mo</div><div class="sub">Includes 3-day trial</div></div>
+            <button class="btn" type="button" onclick="selectPlan('STARTER')">Choose STARTER</button>
+          </div>
+          <div class="plan-card">
+            <div><h3>PRO</h3><div class="plan-price">$39/mo</div><div class="sub">Includes 3-day trial</div></div>
+            <button class="btn" type="button" onclick="selectPlan('PRO')">Choose PRO</button>
+          </div>
+          <div class="plan-card">
+            <div><h3>ULTRA</h3><div class="plan-price">$99/mo</div><div class="sub">Includes 3-day trial</div></div>
+            <button class="btn" type="button" onclick="selectPlan('ULTRA')">Choose ULTRA</button>
+          </div>
+        </div>
+        <div id="planStatusBox" class="script-box" style="margin-top:14px;">Current plan: TRIAL</div>
       </div>
     </section>
   </div>
@@ -2320,10 +2061,18 @@ app.get('/', (req, res) => {
       window.__toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);
     }
 
-    function switchTab(tabName, btnEl) {
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function switchTab(tabId, btnEl) {
       document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
       document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
-      const target = document.getElementById('tab-' + tabName);
+      const target = document.getElementById('tab-' + tabId);
       if (target) target.classList.add('active');
       if (btnEl) btnEl.classList.add('active');
     }
@@ -2341,25 +2090,18 @@ app.get('/', (req, res) => {
           localStorage.setItem(TOKEN_KEY, authToken);
           const plan = data.user?.plan || 'TRIAL';
           document.getElementById('sessionBadge').textContent = 'Session Active • ' + plan;
-          document.getElementById('dashPlan').textContent = plan;
-          if (notify) showToast('Session connected & token saved');
-          await refreshDashboardStats();
+          document.getElementById('planStatusBox').textContent = 'Current plan: ' + plan;
+          if (notify) showToast('Session ready');
           return true;
         }
-        document.getElementById('sessionBadge').textContent = 'Session needs retry';
-        if (notify) showToast('Could not start session');
         return false;
       } catch (_err) {
-        document.getElementById('sessionBadge').textContent = 'Offline / Retry';
-        if (notify) showToast('Network error starting session');
         return false;
       }
     }
 
     async function ensureAuth() {
-      if (!authToken) {
-        return await createSession(false);
-      }
+      if (!authToken) return await createSession(false);
       return true;
     }
 
@@ -2370,237 +2112,219 @@ app.get('/', (req, res) => {
       };
     }
 
-    async function refreshDashboardStats() {
-      if (!authToken) return;
-      try {
-        const [storeRes, rateRes] = await Promise.all([
-          fetch('/api/store/status', { headers: authHeaders() }),
-          fetch('/api/success-rate', { headers: authHeaders() })
-        ]);
-        if (storeRes.ok) {
-          const s = await storeRes.json();
-          if (s.plan) document.getElementById('dashPlan').textContent = s.plan;
-        }
-        if (rateRes.ok) {
-          const r = await rateRes.json();
-          document.getElementById('dashSuccess').textContent = (r.successRatePercent ?? 74) + '%';
-          document.getElementById('dashRoas').textContent = r.avgEstimatedROAS || '2.6x';
-        }
-      } catch (_err) {}
-    }
-
-    async function selectPlan(planKey) {
-      if (!(await ensureAuth())) return;
-      try {
-        const res = await fetch('/api/billing/subscribe', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ plan: planKey })
-        });
-        const data = await res.json();
-        if (res.ok) {
-          document.getElementById('dashPlan').textContent = data.plan || planKey;
-          document.getElementById('dashMessage').textContent = data.message || ('Plan switched to ' + planKey);
-          showToast('Plan updated: ' + planKey);
-        } else {
-          document.getElementById('dashMessage').textContent = data.error || 'Unable to update plan';
-        }
-      } catch (_err) {
-        document.getElementById('dashMessage').textContent = 'Plan update request failed';
-      }
-    }
-
-    function renderProductCards(containerId, items) {
-      const container = document.getElementById(containerId);
-      if (!items || !items.length) {
-        container.innerHTML = '<div class="stat-box">No product cards available right now.</div>';
+    function renderResultCards(items) {
+      const container = document.getElementById('marketCards');
+      if (!items.length) {
+        container.innerHTML = '<div class="stat-box">No items returned.</div>';
         return;
       }
-      container.innerHTML = items.map((item) => {
-        const score = Number(item.winningScore || 80);
-        const photo = item.photo || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80';
-        return \`
-          <div class="prod-card">
-            <img src="\${photo}" alt="\${escapeHtml(item.headline || 'Product')}" loading="lazy" />
-            <div class="prod-body">
-              <div class="prod-top">
-                <span class="country-badge">\${escapeHtml(item.country || 'US')}</span>
-                <span class="score-badge">Score \${score}/99</span>
-              </div>
-              <strong style="font-size:0.98rem;">\${escapeHtml(item.headline || 'Winning Product')}</strong>
-              <div style="color:var(--muted);font-size:0.84rem;">Advertiser: \${escapeHtml(item.advertiserName || 'Verified Seller')}</div>
-              \${item.body ? '<div style="color:#cbd5e1;font-size:0.83rem;">' + escapeHtml(item.body) + '</div>' : ''}
+      container.innerHTML = items.slice(0, 24).map((item) => \`
+        <div class="prod-card">
+          \${item.photo ? '<img src="' + escapeHtml(item.photo) + '" alt="' + escapeHtml(item.headline || 'Item') + '" loading="lazy" />' : ''}
+          <div class="prod-body">
+            <div class="prod-top">
+              <span class="country-badge">\${escapeHtml(item.country || 'US')}</span>
+              <span class="score-badge">Score \${Number(item.winningScore || 75)}/99</span>
             </div>
+            <strong>\${escapeHtml(item.headline || 'Ad / Product')}</strong>
+            \${item.price ? '<div style="color:#6ee7b7;font-weight:700;">' + escapeHtml(item.price) + '</div>' : ''}
+            <div style="color:var(--muted);font-size:0.82rem;">\${escapeHtml(item.advertiserName || item.source || '')}</div>
+            \${item.adLink ? '<a class="ad-link" target="_blank" rel="noopener" href="' + escapeHtml(item.adLink) + '">Direct Ad Link</a>' : ''}
           </div>
-        \`;
-      }).join('');
+        </div>
+      \`).join('');
     }
 
-    function escapeHtml(str) {
-      return String(str || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-    }
-
-    async function loadWinningProducts() {
+    async function scanMarkets() {
       if (!(await ensureAuth())) return;
-      const q = encodeURIComponent(document.getElementById('wpQuery').value.trim() || 'trending gadget');
-      const countries = encodeURIComponent(document.getElementById('wpCountries').value.trim() || 'US,GB,AE');
-      const noticeEl = document.getElementById('wpNotice');
-      noticeEl.innerHTML = '<div class="sub">Scanning winning products...</div>';
+      const q = encodeURIComponent(document.getElementById('wpQuery').value.trim() || 'portable blender');
+      const countries = encodeURIComponent(document.getElementById('wpCountries').value.trim());
+      document.getElementById('spyBannerBox').innerHTML = '';
+      document.getElementById('marketCards').innerHTML = '<div class="stat-box">Scanning markets...</div>';
 
-      try {
-        const res = await fetch('/api/winning-products?q=' + q + '&countries=' + countries, {
-          headers: authHeaders()
-        });
-        const data = await res.json();
-        const flat = [];
-        for (const m of (data.markets || [])) {
-          for (const p of (m.products || [])) {
-            flat.push(p);
-          }
+      const res = await fetch('/api/winning-products?q=' + q + '&countries=' + countries, {
+        headers: authHeaders()
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById('spyBannerBox').innerHTML = '<div class="error-banner">' + escapeHtml(data.error || 'Error') + '</div>';
+        return;
+      }
+
+      const list = [];
+      for (const m of (data.markets || [])) {
+        for (const p of (m.products || [])) {
+          list.push(p);
         }
-        noticeEl.innerHTML = data.usedDemo
-          ? '<div class="notice-box">Showing curated Demo Winning Products so you never hit an empty screen.</div>'
-          : '';
-        renderProductCards('wpCards', flat.slice(0, 12));
-      } catch (_err) {
-        noticeEl.innerHTML = '<div class="notice-box">Showing Demo Winning Products due to network issue.</div>';
-        renderProductCards('wpCards', [
-          {
-            headline: 'Mini Projector — Smart Home Cinema',
-            advertiserName: 'NovaHome Studio',
-            country: 'US',
-            winningScore: 91,
-            photo: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=600&q=80'
-          }
-        ]);
       }
+      renderResultCards(list);
     }
 
-    async function loadAdSpy() {
+    async function runAdSpy() {
       if (!(await ensureAuth())) return;
-      const q = encodeURIComponent(document.getElementById('spyQuery').value.trim() || 'viral product');
-      const country = encodeURIComponent(document.getElementById('spyCountry').value.trim() || 'US');
-      const noticeEl = document.getElementById('spyNotice');
-      noticeEl.innerHTML = '<div class="sub">Fetching ad creatives...</div>';
+      const q = encodeURIComponent(document.getElementById('wpQuery').value.trim() || 'portable blender');
+      const bannerBox = document.getElementById('spyBannerBox');
+      bannerBox.innerHTML = '';
+      document.getElementById('marketCards').innerHTML = '<div class="stat-box">Spying Meta + TikTok ads...</div>';
 
-      try {
-        const res = await fetch('/api/ad-spy?q=' + q + '&country=' + country, {
-          headers: authHeaders()
-        });
-        const data = await res.json();
-        noticeEl.innerHTML = data.notice
-          ? '<div class="notice-box">' + escapeHtml(data.notice) + '</div>'
-          : '';
-        renderProductCards('spyCards', data.ads || []);
-      } catch (_err) {
-        noticeEl.innerHTML = '<div class="notice-box">Meta Ad Library unavailable — displaying Demo Ads.</div>';
-        renderProductCards('spyCards', [
-          {
-            headline: 'Wireless Blender Pro — 30-Sec Smoothies',
-            advertiserName: 'PulseGear Labs',
-            country: country || 'US',
-            winningScore: 88,
-            photo: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=600&q=80'
-          }
-        ]);
+      const res = await fetch('/api/ad-spy?q=' + q + '&country=US', { headers: authHeaders() });
+      const data = await res.json();
+
+      let banners = '';
+      if (data.errorBanner) {
+        banners += '<div class="error-banner"><strong>Meta Spy Error:</strong> ' + escapeHtml(data.errorBanner) + '</div>';
       }
+      if (data.fixSuggestion) {
+        banners += '<div class="fix-banner"><strong>Fix:</strong> ' + escapeHtml(data.fixSuggestion) + '</div>';
+      }
+      if (data.tiktokErrorBanner) {
+        banners += '<div class="error-banner"><strong>TikTok Spy Note:</strong> ' + escapeHtml(data.tiktokErrorBanner) + '</div>';
+      }
+      bannerBox.innerHTML = banners;
+      renderResultCards(data.ads || []);
     }
 
-    async function generateScriptVoice() {
+    async function generateScriptAndMp3() {
       if (!(await ensureAuth())) return;
-      const product = document.getElementById('crProduct').value.trim() || 'portable neck fan';
+      const product = document.getElementById('crProduct').value.trim();
       const country = document.getElementById('crCountry').value.trim() || 'US';
-      const tone = document.getElementById('crTone').value.trim() || 'punchy street slang';
-      const noticeEl = document.getElementById('crNotice');
-      const scriptEl = document.getElementById('scriptOutput');
-      const voiceEl = document.getElementById('voiceContainer');
+      const language = document.getElementById('crLanguage').value || 'English';
+      const slang = document.getElementById('crSlang').value.trim() || 'local street slang';
+      const voiceId = document.getElementById('crVoiceId').value.trim();
 
-      scriptEl.textContent = 'Generating script...';
-      voiceEl.innerHTML = '';
-      noticeEl.innerHTML = '';
+      document.getElementById('crErrorBox').innerHTML = '';
+      document.getElementById('mp3Box').innerHTML = '';
+      document.getElementById('scriptBox').textContent = 'Generating ' + language + ' script...';
 
-      try {
-        const res = await fetch('/api/creative/script-and-voice', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ product, country, tone })
-        });
-        const data = await res.json();
-        scriptEl.textContent = data.script || ('Hook: Check out ' + product + ' today!');
-        if (data.voiceNotice) {
-          noticeEl.innerHTML = '<div class="notice-box">' + escapeHtml(data.voiceNotice) + '</div>';
-        }
-        if (data.audioBase64) {
-          voiceEl.innerHTML = '<audio controls style="width:100%;" src="data:audio/mpeg;base64,' + data.audioBase64 + '"></audio>';
-        } else {
-          voiceEl.innerHTML = '<div class="sub" style="margin:0;">Voiceover audio not attached (no audio key/voice configured) — script is ready to use.</div>';
-        }
-      } catch (_err) {
-        scriptEl.textContent = 'Kya aapne ' + product + ' try kiya hai? ' + country + ' ke liye behtareen hook aur pitch abhi tayyar hai!';
-        voiceEl.innerHTML = '<div class="sub" style="margin:0;">Fallback script ready.</div>';
+      const res = await fetch('/api/creative/script-and-voice', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ product, country, language, slang, voiceId: voiceId || undefined })
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        document.getElementById('crErrorBox').innerHTML = '<div class="error-banner">' + escapeHtml(data.error || 'Failed') + '</div>';
+        document.getElementById('scriptBox').textContent = '';
+        return;
+      }
+
+      document.getElementById('scriptBox').textContent = data.script || '';
+      if (data.voiceError) {
+        document.getElementById('crErrorBox').innerHTML = '<div class="error-banner">' + escapeHtml(data.voiceError) + '</div>';
+      }
+      if (data.audioBase64) {
+        document.getElementById('mp3Box').innerHTML =
+          '<audio controls autoplay style="width:100%;" src="data:audio/mpeg;base64,' + data.audioBase64 + '"></audio>';
       }
     }
 
-    async function copyGeneratedScript() {
-      const text = document.getElementById('scriptOutput').textContent || '';
-      if (!text.trim()) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        showToast('Script copied to clipboard');
-      } catch (_err) {
-        showToast('Select and copy script text');
-      }
+    function copyScript() {
+      const txt = document.getElementById('scriptBox').textContent || '';
+      if (!txt.trim()) return;
+      navigator.clipboard?.writeText(txt).then(() => showToast('Script copied'));
     }
 
-    async function runAutoKill(dryRun) {
+    async function runAdGuard(dryRun) {
       if (!(await ensureAuth())) return;
-      const threshold = Number(document.getElementById('akThreshold').value || 25);
+      const limit = Number(document.getElementById('akLimit').value || 25);
+      const res = await fetch('/api/auto-kill/run', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ maxSpendWithoutSales: limit, dryRun })
+      });
+      const data = await res.json();
+      document.getElementById('akActiveLimit').textContent = '$' + limit;
+      document.getElementById('akChecked').textContent = String(data.evaluatedCount ?? 0);
+      document.getElementById('akPaused').textContent = String(data.killedCount ?? 0);
+
+      const rows = data.evaluatedAds || [];
       const tbody = document.getElementById('akTableBody');
-      const noticeEl = document.getElementById('akNotice');
-      tbody.innerHTML = '<tr><td colspan="5">Evaluating ad spend...</td></tr>';
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="5">No live ads evaluated on connected accounts.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map((r) => \`
+        <tr>
+          <td>\${escapeHtml((r.platform || '').toUpperCase())}</td>
+          <td>\${escapeHtml(r.name || r.adId)}</td>
+          <td>$\${Number(r.spend || 0).toFixed(2)}</td>
+          <td>\${Number(r.sales || 0)}</td>
+          <td><span class="\${r.shouldKill ? 'tag-kill' : 'tag-safe'}">\${r.shouldKill ? (dryRun ? 'WOULD PAUSE' : 'PAUSED') : 'ACTIVE'}</span></td>
+        </tr>
+      \`).join('');
+    }
 
-      try {
-        const res = await fetch('/api/auto-kill/run', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ maxSpendWithoutSales: threshold, dryRun })
-        });
-        const data = await res.json();
-        document.getElementById('akChecked').textContent = String(data.evaluatedCount ?? 0);
-        document.getElementById('akKilled').textContent = String(data.killedCount ?? 0);
-        document.getElementById('akSaved').textContent = '$' + Number(data.estimatedSavedAmount ?? 0).toFixed(2);
+    async function generateAiAdPack() {
+      if (!(await ensureAuth())) return;
+      const product = document.getElementById('aiProduct').value.trim();
+      const country = document.getElementById('aiCountry').value.trim() || 'US';
+      const language = document.getElementById('aiLang').value || 'English';
+      document.getElementById('aiAdOutput').textContent = 'Generating Headline, Caption & Creative Idea...';
 
-        noticeEl.innerHTML = data.usedDemoSample
-          ? '<div class="notice-box">No live ad account connected yet — showing sample Auto-Kill evaluation rows.</div>'
-          : '';
+      const res = await fetch('/api/ai-ads/generate', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ product, country, language })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById('aiAdOutput').textContent = 'Error: ' + (data.error || 'Failed');
+        return;
+      }
+      document.getElementById('aiAdOutput').textContent =
+        'HEADLINE: ' + data.headline + '\n\n' +
+        'CAPTION: ' + data.caption + '\n\n' +
+        'AD CREATIVE IDEA: ' + data.creativeIdea;
+    }
 
-        const rows = data.evaluatedAds || [];
-        if (!rows.length) {
-          tbody.innerHTML = '<tr><td colspan="5">No ads evaluated.</td></tr>';
-          return;
-        }
-        tbody.innerHTML = rows.map((r) => \`
-          <tr>
-            <td>\${escapeHtml((r.platform || 'ad').toUpperCase())}</td>
-            <td>\${escapeHtml(r.name || r.adId || 'Campaign')}</td>
-            <td>$\${Number(r.spend || 0).toFixed(2)}</td>
-            <td>\${Number(r.sales || 0)}</td>
-            <td><span class="\${r.shouldKill ? 'tag-kill' : 'tag-safe'}">\${r.shouldKill ? (dryRun ? 'WOULD KILL' : 'KILLED') : 'KEEP'}</span></td>
-          </tr>
-        \`).join('');
-      } catch (_err) {
-        tbody.innerHTML = '<tr><td colspan="5">Could not complete Auto-Kill check.</td></tr>';
+    async function startShopifyOAuth() {
+      const shop = document.getElementById('oauthShop').value.trim();
+      if (!shop) {
+        showToast('Enter shop domain first');
+        return;
+      }
+      const res = await fetch('/api/shopify/auth?shop=' + encodeURIComponent(shop));
+      const data = await res.json();
+      if (res.ok && data.authUrl) {
+        window.location.href = data.authUrl;
+      } else {
+        document.getElementById('oauthStatusBox').textContent = data.error || 'OAuth unavailable';
       }
     }
 
-    (async function boot() {
+    async function refreshTokensNow() {
+      if (!(await ensureAuth())) return;
+      const res = await fetch('/api/tokens/refresh-now', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' })
+      });
+      const data = await res.json();
+      document.getElementById('oauthStatusBox').textContent =
+        'TikTok: ' + (data.results?.tiktok || '-') + ' | Meta: ' + (data.results?.meta || '-');
+      showToast('Token refresh run completed');
+    }
+
+    async function selectPlan(plan) {
+      if (!(await ensureAuth())) return;
+      const res = await fetch('/api/billing/subscribe', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ plan })
+      });
+      const data = await res.json();
+      if (data.confirmationUrl) {
+        window.location.href = data.confirmationUrl;
+        return;
+      }
+      document.getElementById('planStatusBox').textContent = data.message || ('Plan: ' + plan);
+      document.getElementById('sessionBadge').textContent = 'Session Active • ' + (data.plan || plan);
+      showToast('Plan updated: ' + plan);
+    }
+
+    (async function init() {
       if (authToken) {
         document.getElementById('sessionBadge').textContent = 'Session Token Ready';
-        await refreshDashboardStats();
       } else {
         await createSession(false);
       }
