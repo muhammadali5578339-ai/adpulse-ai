@@ -1,7 +1,7 @@
 {
   "name": "adpulse-ai",
   "version": "1.0.0",
-  "description": "AdPulse AI full-stack backend and embedded dashboard",
+  "description": "AdPulse AI full-stack backend and embedded dashboard (17+ features + Viral Empire)",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
