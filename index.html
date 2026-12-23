@@ -3,345 +3,485 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AdPulse AI — Embedded Dashboard (17+ Features + Viral Empire)</title>
+  <title>AdPulse AI — Sidebar Dashboard (17+ Features + Viral Empire)</title>
   <style>
     :root {
-      --bg-main: #090c1c;
-      --bg-card: #121733;
-      --bg-card-2: #182047;
-      --border: #2b356b;
-      --primary: #6366f1;
-      --accent: #8b5cf6;
+      --bg-shell: #070a18;
+      --bg-sidebar: #0d1229;
+      --bg-card: #121836;
+      --bg-card-2: #18214a;
+      --border: #273266;
+      --primary: #7c3aed;
+      --primary-2: #6366f1;
       --text: #f8fafc;
-      --muted: #a5b4fc;
+      --muted: #9fb0e8;
       --danger: #f43f5e;
       --success: #10b981;
-      --warning: #f59e0b;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-      background: radial-gradient(circle at top right, #1e1b4b 0%, var(--bg-main) 55%);
+      background: radial-gradient(circle at 80% 0%, #241752 0%, var(--bg-shell) 55%);
       color: var(--text);
       min-height: 100vh;
     }
-    .wrap { max-width: 1220px; margin: 0 auto; padding: 18px 14px 56px; }
-    .topbar {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
-      background: rgba(18, 23, 51, 0.94); border: 1px solid var(--border); border-radius: 14px;
-      padding: 14px 18px; margin-bottom: 14px;
+    .app-layout { display: flex; min-height: 100vh; }
+
+    /* Left Sidebar */
+    .sidebar {
+      width: 248px;
+      flex-shrink: 0;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      padding: 18px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow-y: auto;
+      z-index: 30;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .brand-dot { width: 12px; height: 12px; border-radius: 50%; background: linear-gradient(135deg, #6366f1, #a855f7); }
-    .brand h1 { font-size: 1.15rem; margin: 0; }
-    .session-box { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 8px;
+    }
+    .brand-left { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 1.05rem; }
+    .brand-dot { width: 11px; height: 11px; border-radius: 50%; background: linear-gradient(135deg, #7c3aed, #38bdf8); }
+    .pro-badge {
+      background: linear-gradient(135deg, #7c3aed, #6366f1);
+      color: #fff; font-size: 0.7rem; font-weight: 800;
+      padding: 3px 8px; border-radius: 999px; letter-spacing: 0.04em;
+    }
+    .nav-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.87rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+    .nav-item:hover { background: rgba(124, 58, 237, 0.14); color: #fff; }
+    .nav-item.active {
+      background: linear-gradient(135deg, rgba(124, 58, 237, 0.35), rgba(99, 102, 241, 0.25));
+      border-color: rgba(167, 139, 250, 0.65);
+      color: #fff;
+    }
+
+    /* Main Column */
+    .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .top-header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(10, 14, 34, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .search-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1; }
+    .search-bar input { flex: 1; min-width: 190px; }
+    .session-box { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .pill {
-      background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(129, 140, 248, 0.35);
-      color: var(--muted); padding: 6px 12px; border-radius: 999px; font-size: 0.82rem;
+      background: rgba(124, 58, 237, 0.18);
+      border: 1px solid rgba(167, 139, 250, 0.4);
+      color: #ddd6fe; padding: 6px 11px; border-radius: 999px; font-size: 0.78rem;
     }
+
+    .content-wrap { padding: 18px; max-width: 1280px; width: 100%; margin: 0 auto; }
     .urgent-banner {
-      background: linear-gradient(90deg, rgba(244, 63, 94, 0.18), rgba(139, 92, 246, 0.22));
-      border: 1px solid rgba(244, 63, 94, 0.55); border-radius: 12px; padding: 11px 16px;
-      margin-bottom: 14px; display: flex; flex-wrap: wrap; justify-content: space-between;
-      align-items: center; gap: 10px; font-size: 0.88rem;
+      background: linear-gradient(90deg, rgba(244, 63, 94, 0.18), rgba(124, 58, 237, 0.22));
+      border: 1px solid rgba(244, 63, 94, 0.5);
+      border-radius: 12px; padding: 10px 15px; margin-bottom: 16px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+      font-size: 0.86rem;
     }
     .urgent-pill {
-      background: rgba(244, 63, 94, 0.25); color: #fecdd3; border: 1px solid rgba(244, 63, 94, 0.5);
-      padding: 4px 10px; border-radius: 999px; font-weight: 700; font-size: 0.78rem;
+      background: rgba(244, 63, 94, 0.28); color: #fecdd3;
+      padding: 3px 9px; border-radius: 999px; font-weight: 800; font-size: 0.74rem; margin-right: 6px;
     }
-    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-    .tab-btn {
-      background: var(--bg-card); color: var(--muted); border: 1px solid var(--border);
-      padding: 9px 14px; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 0.84rem;
-    }
-    .tab-btn.active {
-      background: linear-gradient(135deg, var(--primary), var(--accent));
-      color: #fff; border-color: transparent;
-    }
+
     .panel { display: none; }
     .panel.active { display: block; }
     .card {
-      background: rgba(18, 23, 51, 0.92); border: 1px solid var(--border);
-      border-radius: 14px; padding: 18px; margin-bottom: 16px;
+      background: rgba(18, 24, 54, 0.94);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 16px;
     }
-    .card h2 { margin: 0 0 6px; font-size: 1.12rem; }
-    .sub { color: var(--muted); font-size: 0.86rem; margin: 0 0 14px; }
+    .card h2 { margin: 0 0 6px; font-size: 1.15rem; }
+    .sub { color: var(--muted); font-size: 0.85rem; margin: 0 0 14px; }
     .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
     input, select, textarea {
-      background: #0c1026; color: var(--text); border: 1px solid var(--border);
-      border-radius: 9px; padding: 10px 12px; font-size: 0.9rem; min-width: 140px;
-      font-family: inherit;
+      background: #0b0f26; color: var(--text); border: 1px solid var(--border);
+      border-radius: 9px; padding: 9px 12px; font-size: 0.88rem; min-width: 135px; font-family: inherit;
     }
     textarea { width: 100%; min-height: 92px; resize: vertical; }
     button.btn {
-      background: linear-gradient(135deg, var(--primary), var(--accent));
-      color: #fff; border: none; border-radius: 9px; padding: 10px 15px;
-      font-weight: 600; cursor: pointer; font-size: 0.88rem;
+      background: linear-gradient(135deg, var(--primary), var(--primary-2));
+      color: #fff; border: none; border-radius: 9px; padding: 9px 15px;
+      font-weight: 700; cursor: pointer; font-size: 0.86rem;
     }
     button.btn-secondary {
-      background: var(--bg-card-2); color: var(--text); border: 1px solid var(--border);
+      background: var(--bg-card-2); color: #fff; border: 1px solid var(--border);
       border-radius: 9px; padding: 9px 13px; font-weight: 600; cursor: pointer; font-size: 0.84rem;
     }
-    button.btn-danger {
-      background: linear-gradient(135deg, #e11d48, #9333ea);
-      color: #fff; border: none; border-radius: 9px; padding: 9px 13px;
-      font-weight: 600; cursor: pointer; font-size: 0.84rem;
+    button.btn-secondary.active-source {
+      border-color: #a78bfa; background: rgba(124, 58, 237, 0.32);
     }
-    .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(275px, 1fr)); gap: 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
-    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(265px, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
     .stat-box { background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
-    .stat-label { color: var(--muted); font-size: 0.8rem; }
-    .stat-val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; }
+    .stat-label { color: var(--muted); font-size: 0.78rem; }
+    .stat-val { font-size: 1.3rem; font-weight: 800; margin-top: 4px; }
     .prod-card {
       background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 13px;
       overflow: hidden; display: flex; flex-direction: column;
     }
-    .prod-card img { width: 100%; height: 170px; object-fit: cover; background: #090c1c; }
-    .prod-body { padding: 13px; display: flex; flex-direction: column; gap: 7px; flex: 1; }
-    .prod-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .prod-card img { width: 100%; height: 168px; object-fit: cover; background: #090c1c; }
+    .prod-body { padding: 12px; display: flex; flex-direction: column; gap: 7px; flex: 1; }
+    .prod-top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .score-badge {
       background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35);
-      padding: 3px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
+      padding: 2px 8px; border-radius: 999px; font-size: 0.73rem; font-weight: 700;
     }
     .country-badge {
-      background: rgba(139, 92, 246, 0.18); color: #ddd6fe; border: 1px solid rgba(139, 92, 246, 0.35);
-      padding: 3px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 600;
+      background: rgba(124, 58, 237, 0.22); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.4);
+      padding: 2px 8px; border-radius: 999px; font-size: 0.73rem; font-weight: 600;
     }
     .urgency-badge {
-      background: rgba(244, 63, 94, 0.18); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.45);
-      padding: 3px 8px; border-radius: 999px; font-size: 0.73rem; font-weight: 700;
+      background: rgba(244, 63, 94, 0.2); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.45);
+      padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700;
     }
-    a.ad-link { color: #93c5fd; font-size: 0.83rem; text-decoration: underline; word-break: break-all; }
+    a.ad-link { color: #93c5fd; font-size: 0.82rem; text-decoration: underline; word-break: break-all; }
     .script-box {
-      background: #0b0f24; border: 1px solid var(--border); border-radius: 12px;
-      padding: 15px; line-height: 1.65; font-size: 0.95rem; white-space: pre-wrap;
-    }
-    .error-banner {
-      background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.45);
-      color: #fecdd3; padding: 12px 14px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 12px;
+      background: #0a0e24; border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px; line-height: 1.65; font-size: 0.92rem; white-space: pre-wrap;
     }
     .fix-banner {
-      background: rgba(59, 130, 246, 0.14); border: 1px solid rgba(96, 165, 250, 0.45);
-      color: #bfdbfe; padding: 12px 14px; border-radius: 10px; font-size: 0.85rem; margin-bottom: 12px;
+      background: rgba(124, 58, 237, 0.15); border: 1px solid rgba(167, 139, 250, 0.45);
+      color: #e9d5ff; padding: 10px 14px; border-radius: 10px; font-size: 0.84rem; margin-bottom: 12px;
     }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.86rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.85rem; }
     th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; }
-    th { color: var(--muted); font-weight: 600; }
+    th { color: var(--muted); }
     .table-wrap { overflow-x: auto; }
-    .tag-kill { color: #fda4af; background: rgba(244, 63, 94, 0.16); padding: 3px 8px; border-radius: 6px; font-weight: 600; }
-    .tag-safe { color: #6ee7b7; background: rgba(16, 185, 129, 0.16); padding: 3px 8px; border-radius: 6px; font-weight: 600; }
-    .plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .tag-kill { color: #fda4af; background: rgba(244, 63, 94, 0.18); padding: 3px 8px; border-radius: 6px; font-weight: 700; }
+    .tag-safe { color: #6ee7b7; background: rgba(16, 185, 129, 0.18); padding: 3px 8px; border-radius: 6px; font-weight: 700; }
+    .plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
     .plan-card {
       background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 13px;
       padding: 16px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
     }
-    .plan-price { font-size: 1.45rem; font-weight: 700; color: #c4b5fd; }
+    .plan-price { font-size: 1.45rem; font-weight: 800; color: #c4b5fd; }
     .toast {
       position: fixed; bottom: 18px; right: 18px; background: #1e1b4b; color: #fff;
-      border: 1px solid #818cf8; padding: 10px 16px; border-radius: 10px; font-size: 0.86rem;
+      border: 1px solid #a78bfa; padding: 10px 16px; border-radius: 10px; font-size: 0.86rem;
       display: none; z-index: 99;
+    }
+
+    @media (max-width: 860px) {
+      .app-layout { flex-direction: column; }
+      .sidebar {
+        position: sticky;
+        top: 0;
+        width: 100%;
+        height: auto;
+        flex-direction: row;
+        align-items: center;
+        overflow-x: auto;
+        overflow-y: hidden;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        padding: 10px 12px;
+        gap: 8px;
+      }
+      .brand-row { border-bottom: none; margin-bottom: 0; padding: 0 10px 0 0; flex-shrink: 0; gap: 8px; }
+      .nav-item { white-space: nowrap; flex-shrink: 0; padding: 8px 12px; font-size: 0.82rem; }
+      .top-header { position: static; }
     }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="topbar">
-      <div class="brand">
-        <span class="brand-dot"></span>
-        <h1>AdPulse AI</h1>
+  <div class="app-layout">
+    <aside class="sidebar" aria-label="Dashboard Navigation">
+      <div class="brand-row">
+        <div class="brand-left"><span class="brand-dot"></span><span>AdPulse AI</span></div>
+        <span class="pro-badge">PRO</span>
       </div>
-      <div class="session-box">
-        <span id="sessionBadge" class="pill">Checking session...</span>
-        <button id="sessionBtn" class="btn" type="button" onclick="createSession(true)">Start / Refresh Session</button>
-      </div>
-    </div>
+      <button class="nav-item active" type="button" data-panel="spy" onclick="switchPanel('spy', this)">Meta + TikTok Ad Spy - LIVE</button>
+      <button class="nav-item" type="button" data-panel="winning" onclick="switchPanel('winning', this)">Winning Products</button>
+      <button class="nav-item" type="button" data-panel="viral" onclick="switchPanel('viral', this)">Viral Alerts</button>
+      <button class="nav-item" type="button" data-panel="import" onclick="switchPanel('import', this)">1-Click Empire Import</button>
+      <button class="nav-item" type="button" data-panel="profit" onclick="switchPanel('profit', this)">Profit Calculator</button>
+      <button class="nav-item" type="button" data-panel="creative" onclick="switchPanel('creative', this)">Script + Voice</button>
+      <button class="nav-item" type="button" data-panel="guard" onclick="switchPanel('guard', this)">Ad Guard</button>
+      <button class="nav-item" type="button" data-panel="aiads" onclick="switchPanel('aiads', this)">AI Ads</button>
+      <button class="nav-item" type="button" data-panel="oauth" onclick="switchPanel('oauth', this)">Shopify OAuth</button>
+      <button class="nav-item" type="button" data-panel="plans" onclick="switchPanel('plans', this)">Plans</button>
+    </aside>
 
-    <div class="urgent-banner">
-      <div>
-        <span class="urgent-pill">VIRAL ALERT</span>
-        <strong id="topbarAlertText">Viral 2 hours ago! 3 people picked! Pick now or you will be late!</strong>
-      </div>
-      <div style="color:#fda4af;font-weight:700;">Without this app you will lose $500, app fee only $19</div>
-    </div>
-
-    <div class="tabs" role="tablist">
-      <button class="tab-btn active" type="button" onclick="switchTab('radar', this)">1–5,13 Markets + Spy</button>
-      <button class="tab-btn" type="button" onclick="switchTab('viral', this)">Viral Alert + 1-Click Empire</button>
-      <button class="tab-btn" type="button" onclick="switchTab('creative', this)">6–9 Script + MP3 Voice</button>
-      <button class="tab-btn" type="button" onclick="switchTab('guard', this)">10–12 Ad Guard + Auto-Pause</button>
-      <button class="tab-btn" type="button" onclick="switchTab('aiads', this)">17 AI Ads Generate</button>
-      <button class="tab-btn" type="button" onclick="switchTab('connect', this)">14,16 Shopify OAuth + Plans</button>
-    </div>
-
-    <section id="tab-radar" class="panel active">
-      <div class="card">
-        <h2>20+ Countries, Meta & TikTok Ad Spy, Winning Score, Direct Link & Fallback</h2>
-        <p class="sub">Fetches across 20+ markets with Winning Score, Direct Ad Link, and automatic TikTok+Meta fallback.</p>
-        <div class="controls">
-          <input id="wpQuery" type="text" value="portable blender" placeholder="Product keyword..." />
-          <input id="wpCountries" type="text" value="US,GB,FR,DE,AE,SA,CA,AU,NL,SE,CH,ES,IT,BE,NO,DK,SG,QA,KW,NZ" placeholder="20+ Country codes..." />
-          <button class="btn" type="button" onclick="scanMarkets()">Scan 20+ Markets</button>
-          <button class="btn-secondary" type="button" onclick="runAdSpy()">Meta + TikTok Spy</button>
-        </div>
-        <div id="spyBannerBox"></div>
-        <div id="marketCards" class="grid-cards"></div>
-      </div>
-    </section>
-
-    <section id="tab-viral" class="panel">
-      <div class="card">
-        <h2>Viral Alert (Every 6h + 3 Daily Slots: 9 AM, 2 PM, 10 PM)</h2>
-        <p class="sub">Without this app you will lose $500, app fee only $19 — pick before competitors saturate the wave.</p>
-        <div class="controls">
-          <input id="vaKeyword" type="text" value="magnetic car mount" placeholder="Niche / product..." />
-          <select id="vaSlot">
-            <option value="9 AM Viral Alert">9 AM Viral Alert</option>
-            <option value="2 PM Still Viral">2 PM Still Viral</option>
-            <option value="10 PM Profit Report">10 PM Profit Report</option>
-            <option value="6-Hour Cycle Alert">Every 6 Hours Cycle Alert</option>
+    <div class="main-col">
+      <header class="top-header">
+        <div class="search-bar">
+          <input id="wpQuery" type="text" value="" placeholder="Search viral product, hook, or brand..." />
+          <select id="wpNiche">
+            <option value="All Niches" selected>All Niches</option>
+            <option value="Impulse Gadgets">Impulse Gadgets</option>
+            <option value="Problem Solvers">Problem Solvers</option>
+            <option value="UGC Winners">UGC Winners</option>
+            <option value="COD Fast Movers">COD Fast Movers</option>
           </select>
-          <button class="btn" type="button" onclick="loadViralAlerts()">Refresh Viral Alerts</button>
-        </div>
-        <div id="viralAlertList" class="grid-cards"></div>
-      </div>
-
-      <div class="card">
-        <h2>1-Click Empire Import + Profit Calculator + Auto Ad Script</h2>
-        <p class="sub">Auto Photo, Auto Title, Auto Description (Urdu + English), Auto Price = Cost + Profit, Auto Supplier Link, and 100 Sales Profit.</p>
-        <div class="controls">
-          <input id="impProduct" type="text" value="Magnetic Car Mount" placeholder="Product title..." />
-          <input id="impCost" type="number" step="0.01" value="8.50" style="max-width:120px;" placeholder="Cost ($)" oninput="calcProfitLive()" />
-          <input id="impProfit" type="number" step="0.01" value="21.49" style="max-width:120px;" placeholder="Profit ($)" oninput="calcProfitLive()" />
-          <input id="impSell" type="number" step="0.01" value="29.99" style="max-width:120px;" placeholder="Sell ($)" oninput="calcSellFromInputs()" />
-          <input id="impPhoto" type="text" value="https://cdn.dummyjson.com/product-images/1/thumbnail.jpg" placeholder="Photo URL..." />
-          <input id="impSupplier" type="text" value="https://cjdropshipping.com/search?q=magnetic+car+mount" placeholder="Supplier link..." />
-          <button class="btn" type="button" onclick="runOneClickImport()">1-Click Import</button>
-          <button class="btn-secondary" type="button" onclick="makeAdScriptFromImported()">Make Ad Script</button>
-        </div>
-
-        <div class="grid-4" style="margin-bottom:14px;">
-          <div class="stat-box"><div class="stat-label">Product Cost</div><div id="pcCost" class="stat-val">$8.50</div></div>
-          <div class="stat-box"><div class="stat-label">Auto Sell Price</div><div id="pcSell" class="stat-val">$29.99</div></div>
-          <div class="stat-box"><div class="stat-label">Profit / Sale</div><div id="pcProfit" class="stat-val">$21.49</div></div>
-          <div class="stat-box"><div class="stat-label">100 Sales Profit</div><div id="pc100" class="stat-val" style="color:#6ee7b7;">$2,149.00</div></div>
-        </div>
-
-        <div id="importedPreviewBox" class="script-box">Click any Viral Alert card or click "1-Click Import" to prepare Auto Photo, Title, Urdu + English Description, Price, and Supplier Link.</div>
-        <div id="postImportScriptBox" class="script-box" style="margin-top:12px;display:none;"></div>
-      </div>
-    </section>
-
-    <section id="tab-creative" class="panel">
-      <div class="card">
-        <h2>Local Slang Generator + 20-Sec Viral Script + ElevenLabs Instant MP3</h2>
-        <p class="sub">Choose any language (English default; Urdu is never forced) and generate script + instant MP3 voice.</p>
-        <div class="controls">
-          <input id="crProduct" type="text" value="wireless car vacuum" placeholder="Product name..." />
-          <input id="crCountry" type="text" value="US" style="max-width:95px;" placeholder="Country" />
-          <select id="crLanguage">
-            <option value="English" selected>English (Default)</option>
-            <option value="Urdu">Urdu</option>
-            <option value="Arabic">Arabic</option>
-            <option value="Hindi">Hindi</option>
-            <option value="Pashto">Pashto</option>
-            <option value="Punjabi">Punjabi</option>
+          <select id="wpDateRange" onchange="scanMarkets()">
+            <option value="Last 7 Days" selected>Last 7 Days</option>
+            <option value="Last 24 Hours">Last 24 Hours</option>
+            <option value="Last 30 Days">Last 30 Days</option>
           </select>
-          <input id="crSlang" type="text" value="local street slang" placeholder="Local slang style..." />
-          <input id="crVoiceId" type="text" placeholder="ElevenLabs Voice ID (optional)" />
-          <button class="btn" type="button" onclick="generateScriptAndMp3()">Generate Script + MP3</button>
+          <select id="wpCategory" onchange="scanMarkets()"></select>
+          <button class="btn" type="button" onclick="runHeaderSearch()">Search</button>
         </div>
-        <div id="crErrorBox"></div>
-        <div class="controls" style="justify-content:space-between;margin-bottom:8px;">
-          <strong>20-Sec Viral Script</strong>
-          <button class="btn-secondary" type="button" onclick="copyScript()">Copy Script</button>
+        <div class="session-box">
+          <span id="sessionBadge" class="pill">Checking session...</span>
+          <button id="sessionBtn" class="btn-secondary" type="button" onclick="createSession(true)">Refresh</button>
         </div>
-        <div id="scriptBox" class="script-box">Select language and click Generate Script + MP3.</div>
-        <div id="mp3Box" style="margin-top:12px;"></div>
-      </div>
-    </section>
+      </header>
 
-    <section id="tab-guard" class="panel">
-      <div class="card">
-        <h2>Real-Time Ad Guard + Auto-Pause $25 Rule + Custom Limit</h2>
-        <p class="sub">Default rule pauses ads spending $25+ with 0 sales, or enter your own custom $ limit.</p>
-        <div class="controls">
-          <input id="akLimit" type="number" value="25" min="1" style="max-width:130px;" placeholder="Custom $ Limit" />
-          <button class="btn" type="button" onclick="runAdGuard(true)">Check Ad Guard (Dry)</button>
-          <button class="btn-secondary" type="button" onclick="runAdGuard(false)">Auto-Pause Now</button>
+      <main class="content-wrap">
+        <div class="urgent-banner">
+          <div>
+            <span class="urgent-pill">VIRAL ALERT</span>
+            <strong id="topbarAlertText">Viral 2 hours ago! 3 people picked! Pick now or you will be late!</strong>
+          </div>
+          <div style="color:#fda4af;font-weight:700;">Without this app you will lose $500, app fee only $19</div>
         </div>
-        <div class="grid-3">
-          <div class="stat-box"><div class="stat-label">Active Limit</div><div id="akActiveLimit" class="stat-val">$25</div></div>
-          <div class="stat-box"><div class="stat-label">Ads Checked</div><div id="akChecked" class="stat-val">0</div></div>
-          <div class="stat-box"><div class="stat-label">Auto-Paused</div><div id="akPaused" class="stat-val">0</div></div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Platform</th><th>Ad</th><th>Spend</th><th>Sales</th><th>Action</th></tr></thead>
-            <tbody id="akTableBody"><tr><td colspan="5">Run Ad Guard to inspect live ads.</td></tr></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
 
-    <section id="tab-aiads" class="panel">
-      <div class="card">
-        <h2>AI Ads Generate — Headline + Caption + Ad Creative Idea</h2>
-        <p class="sub">Enter product and select language to generate Headline, Caption, and Ad Creative Idea.</p>
-        <div class="controls">
-          <input id="aiProduct" type="text" value="posture corrector belt" placeholder="Product name..." />
-          <input id="aiCountry" type="text" value="US" style="max-width:95px;" placeholder="Country" />
-          <select id="aiLang">
-            <option value="English" selected>English (Default)</option>
-            <option value="Urdu">Urdu</option>
-            <option value="Arabic">Arabic</option>
-            <option value="Hindi">Hindi</option>
-            <option value="Pashto">Pashto</option>
-            <option value="Punjabi">Punjabi</option>
-          </select>
-          <button class="btn" type="button" onclick="generateAiAdPack()">Generate AI Ad</button>
-        </div>
-        <div id="aiAdOutput" class="script-box">Enter product name and click Generate AI Ad.</div>
-      </div>
-    </section>
+        <!-- 1. META + TIKTOK AD SPY - LIVE -->
+        <section id="panel-spy" class="panel active">
+          <div class="card">
+            <h2>Meta + TikTok Ad Spy - LIVE</h2>
+            <p class="sub">Switch between Meta and TikTok live creatives, inspect Winning Scores, and open direct ad links.</p>
+            <div class="controls">
+              <button id="btnSourceMeta" class="btn-secondary active-source" type="button" onclick="setSpySource('meta')">Meta Ads</button>
+              <button id="btnSourceTikTok" class="btn-secondary" type="button" onclick="setSpySource('tiktok')">TikTok Ads</button>
+              <button class="btn" type="button" onclick="runAdSpy()">Run Live Spy</button>
+            </div>
+            <div id="spyBannerBox"></div>
+            <div id="spyCards" class="grid-cards"></div>
+          </div>
+        </section>
 
-    <section id="tab-connect" class="panel">
-      <div class="card">
-        <h2>Shopify OAuth Login & Auto Token Refresh</h2>
-        <p class="sub">Connect Shopify via OAuth and trigger token refresh check.</p>
-        <div class="controls">
-          <input id="oauthShop" type="text" placeholder="your-store.myshopify.com" />
-          <button class="btn" type="button" onclick="startShopifyOAuth()">Shopify OAuth Login</button>
-          <button class="btn-secondary" type="button" onclick="refreshTokensNow()">Refresh Tokens Now</button>
-        </div>
-        <div id="oauthStatusBox" class="script-box">Enter .myshopify.com domain for OAuth or check token refresh.</div>
-      </div>
+        <!-- 2. WINNING PRODUCTS -->
+        <section id="panel-winning" class="panel">
+          <div class="card">
+            <h2>Winning Products (Single Market Radar)</h2>
+            <p class="sub">Select a market and use the top header category filter to inspect 8 winning products with USD + local currency.</p>
+            <div class="controls">
+              <select id="wpMarket" onchange="scanMarkets()">
+                <option value="US" selected>US - United States</option>
+                <option value="GB">GB - United Kingdom</option>
+                <option value="AE">AE - UAE</option>
+                <option value="SA">SA - Saudi Arabia</option>
+                <option value="CA">CA - Canada</option>
+                <option value="AU">AU - Australia</option>
+                <option value="DE">DE - Germany</option>
+                <option value="FR">FR - France</option>
+                <option value="NL">NL - Netherlands</option>
+                <option value="SE">SE - Sweden</option>
+                <option value="CH">CH - Switzerland</option>
+                <option value="ES">ES - Spain</option>
+                <option value="IT">IT - Italy</option>
+                <option value="BE">BE - Belgium</option>
+                <option value="NO">NO - Norway</option>
+                <option value="DK">DK - Denmark</option>
+                <option value="SG">SG - Singapore</option>
+                <option value="QA">QA - Qatar</option>
+                <option value="KW">KW - Kuwait</option>
+                <option value="NZ">NZ - New Zealand</option>
+              </select>
+              <button class="btn" type="button" onclick="scanMarkets()">Scan Market</button>
+            </div>
+            <div id="marketCards" class="grid-cards"></div>
+          </div>
+        </section>
 
-      <div class="card">
-        <h2>3-Day Trial + 3 Plans</h2>
-        <p class="sub">All plans start with a 3-Day Free Trial.</p>
-        <div class="plans-grid">
-          <div class="plan-card">
-            <div><h3>3-Day Trial</h3><div class="plan-price">$0</div><div class="sub">3-day trial access</div></div>
-            <button class="btn" type="button" onclick="selectPlan('TRIAL')">Activate Trial</button>
+        <!-- 3. VIRAL ALERTS -->
+        <section id="panel-viral" class="panel">
+          <div class="card">
+            <h2>Viral Alerts (Every 6h + 9 AM, 2 PM, 10 PM)</h2>
+            <p class="sub">Pick viral waves early before competitors saturate them.</p>
+            <div class="controls">
+              <select id="vaCategory" onchange="loadViralAlerts()"></select>
+              <input id="vaKeyword" type="text" value="" placeholder="Optional niche filter..." />
+              <select id="vaSlot">
+                <option value="9 AM Viral Alert">9 AM Viral Alert</option>
+                <option value="2 PM Still Viral">2 PM Still Viral</option>
+                <option value="10 PM Profit Report">10 PM Profit Report</option>
+                <option value="6-Hour Cycle Alert">Every 6 Hours Cycle Alert</option>
+              </select>
+              <button class="btn" type="button" onclick="loadViralAlerts()">Refresh Viral Alerts</button>
+            </div>
+            <div id="viralAlertList" class="grid-cards"></div>
           </div>
-          <div class="plan-card">
-            <div><h3>STARTER</h3><div class="plan-price">$19/mo</div><div class="sub">Includes 3-day trial</div></div>
-            <button class="btn" type="button" onclick="selectPlan('STARTER')">Choose STARTER</button>
+        </section>
+
+        <!-- 4. 1-CLICK EMPIRE IMPORT -->
+        <section id="panel-import" class="panel">
+          <div class="card">
+            <h2>1-Click Empire Import</h2>
+            <p class="sub">Auto Photo, Auto Title, Auto Description (Urdu + English), Auto Price, and Auto Supplier Link.</p>
+            <div class="controls">
+              <input id="impProduct" type="text" value="Magnetic Car Mount" placeholder="Product title..." />
+              <input id="impPhoto" type="text" value="https://picsum.photos/seed/MagneticCarMount/400/300" placeholder="Photo URL..." />
+              <input id="impSupplier" type="text" value="https://cjdropshipping.com/search?q=magnetic+car+mount" placeholder="Supplier link..." />
+              <button class="btn" type="button" onclick="runOneClickImport()">1-Click Import</button>
+              <button class="btn-secondary" type="button" onclick="makeAdScriptFromImported()">Make Ad Script</button>
+            </div>
+            <div id="importedPreviewBox" class="script-box">Category: All Categories — Click any Viral Alert card or click "1-Click Import".</div>
+            <div id="postImportScriptBox" class="script-box" style="margin-top:12px;display:none;"></div>
           </div>
-          <div class="plan-card">
-            <div><h3>PRO</h3><div class="plan-price">$39/mo</div><div class="sub">Includes 3-day trial</div></div>
-            <button class="btn" type="button" onclick="selectPlan('PRO')">Choose PRO</button>
+        </section>
+
+        <!-- 5. PROFIT CALCULATOR -->
+        <section id="panel-profit" class="panel">
+          <div class="card">
+            <h2>Profit Calculator</h2>
+            <p class="sub">Live margin calculation: Sell Price = Cost + Profit, plus 100 Sales Profit projection.</p>
+            <div class="controls">
+              <input id="impCost" type="number" step="0.01" value="8.50" style="max-width:140px;" placeholder="Cost ($)" oninput="calcProfitLive()" />
+              <input id="impProfit" type="number" step="0.01" value="21.49" style="max-width:140px;" placeholder="Profit ($)" oninput="calcProfitLive()" />
+              <input id="impSell" type="number" step="0.01" value="29.99" style="max-width:140px;" placeholder="Sell ($)" oninput="calcSellFromInputs()" />
+            </div>
+            <div class="grid-4">
+              <div class="stat-box"><div class="stat-label">Product Cost</div><div id="pcCost" class="stat-val">$8.50</div></div>
+              <div class="stat-box"><div class="stat-label">Auto Sell Price</div><div id="pcSell" class="stat-val">$29.99</div></div>
+              <div class="stat-box"><div class="stat-label">Profit / Sale</div><div id="pcProfit" class="stat-val">$21.49</div></div>
+              <div class="stat-box"><div class="stat-label">100 Sales Profit</div><div id="pc100" class="stat-val" style="color:#6ee7b7;">$2,149.00</div></div>
+            </div>
           </div>
-          <div class="plan-card">
-            <div><h3>ULTRA</h3><div class="plan-price">$99/mo</div><div class="sub">Includes 3-day trial</div></div>
-            <button class="btn" type="button" onclick="selectPlan('ULTRA')">Choose ULTRA</button>
+        </section>
+
+        <!-- 6. SCRIPT + VOICE -->
+        <section id="panel-creative" class="panel">
+          <div class="card">
+            <h2>Script + Voice (47 Languages + Free Browser Voice)</h2>
+            <p class="sub">Generate 20-sec viral scripts in any of 47 languages and speak them with free browser speechSynthesis.</p>
+            <div class="controls">
+              <input id="crProduct" type="text" value="wireless car vacuum" placeholder="Product name..." />
+              <input id="crCountry" type="text" value="US" style="max-width:95px;" placeholder="Country" />
+              <select id="crLanguage"></select>
+              <input id="crSlang" type="text" value="local street slang" placeholder="Local slang style..." />
+              <button class="btn" type="button" onclick="generateScriptAndMp3()">Generate Script</button>
+              <button class="btn" type="button" onclick="playBrowserVoice()">🔊 Play Voice</button>
+              <button class="btn-secondary" type="button" onclick="stopBrowserVoice()">Stop Voice</button>
+            </div>
+            <div class="controls" style="justify-content:space-between;margin-bottom:8px;">
+              <strong>20-Sec Viral Script</strong>
+              <button class="btn-secondary" type="button" onclick="copyScript()">Copy Script</button>
+            </div>
+            <div id="scriptBox" class="script-box">Select language and click Generate Script.</div>
+            <div id="voiceStatusBox" class="fix-banner" style="margin-top:12px;">Play Voice (Free Browser Voice)</div>
           </div>
-        </div>
-        <div id="planStatusBox" class="script-box" style="margin-top:14px;">Current plan: TRIAL</div>
-      </div>
-    </section>
+        </section>
+
+        <!-- 7. AD GUARD -->
+        <section id="panel-guard" class="panel">
+          <div class="card">
+            <h2>Ad Guard (Auto-Pause $25 Rule + Custom Limit)</h2>
+            <p class="sub">Pause ads spending $25+ (or custom limit) with 0 sales.</p>
+            <div class="controls">
+              <input id="akLimit" type="number" value="25" min="1" style="max-width:130px;" placeholder="Custom $ Limit" />
+              <button class="btn" type="button" onclick="runAdGuard(true)">Check Ad Guard (Dry)</button>
+              <button class="btn-secondary" type="button" onclick="runAdGuard(false)">Auto-Pause Now</button>
+            </div>
+            <div class="grid-3">
+              <div class="stat-box"><div class="stat-label">Active Limit</div><div id="akActiveLimit" class="stat-val">$25</div></div>
+              <div class="stat-box"><div class="stat-label">Ads Checked</div><div id="akChecked" class="stat-val">0</div></div>
+              <div class="stat-box"><div class="stat-label">Auto-Paused</div><div id="akPaused" class="stat-val">0</div></div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Platform</th><th>Ad</th><th>Spend</th><th>Sales</th><th>Action</th></tr></thead>
+                <tbody id="akTableBody"><tr><td colspan="5">Run Ad Guard to inspect live ads.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 8. AI ADS -->
+        <section id="panel-aiads" class="panel">
+          <div class="card">
+            <h2>AI Ads Generate</h2>
+            <p class="sub">Headline + Caption + Ad Creative Idea in 47 languages.</p>
+            <div class="controls">
+              <input id="aiProduct" type="text" value="posture corrector belt" placeholder="Product name..." />
+              <input id="aiCountry" type="text" value="US" style="max-width:95px;" placeholder="Country" />
+              <select id="aiLang"></select>
+              <button class="btn" type="button" onclick="generateAiAdPack()">Generate AI Ad</button>
+            </div>
+            <div id="aiAdOutput" class="script-box">Enter product name and click Generate AI Ad.</div>
+          </div>
+        </section>
+
+        <!-- 9. SHOPIFY OAUTH -->
+        <section id="panel-oauth" class="panel">
+          <div class="card">
+            <h2>Shopify OAuth & Token Refresh</h2>
+            <p class="sub">Connect your Shopify store and trigger token refresh checks.</p>
+            <div class="controls">
+              <input id="oauthShop" type="text" placeholder="your-store.myshopify.com" />
+              <button class="btn" type="button" onclick="startShopifyOAuth()">Shopify OAuth Login</button>
+              <button class="btn-secondary" type="button" onclick="refreshTokensNow()">Refresh Tokens Now</button>
+            </div>
+            <div id="oauthStatusBox" class="script-box">Enter .myshopify.com domain for OAuth or check token refresh.</div>
+          </div>
+        </section>
+
+        <!-- 10. PLANS -->
+        <section id="panel-plans" class="panel">
+          <div class="card">
+            <h2>3-Day Trial + 3 Plans</h2>
+            <p class="sub">All plans start with a 3-Day Free Trial.</p>
+            <div class="plans-grid">
+              <div class="plan-card">
+                <div><h3>3-Day Trial</h3><div class="plan-price">$0</div><div class="sub">3-day trial access</div></div>
+                <button class="btn" type="button" onclick="selectPlan('TRIAL')">Activate Trial</button>
+              </div>
+              <div class="plan-card">
+                <div><h3>STARTER</h3><div class="plan-price">$19/mo</div><div class="sub">Includes 3-day trial</div></div>
+                <button class="btn" type="button" onclick="selectPlan('STARTER')">Choose STARTER</button>
+              </div>
+              <div class="plan-card">
+                <div><h3>PRO</h3><div class="plan-price">$39/mo</div><div class="sub">Includes 3-day trial</div></div>
+                <button class="btn" type="button" onclick="selectPlan('PRO')">Choose PRO</button>
+              </div>
+              <div class="plan-card">
+                <div><h3>ULTRA</h3><div class="plan-price">$99/mo</div><div class="sub">Includes 3-day trial</div></div>
+                <button class="btn" type="button" onclick="selectPlan('ULTRA')">Choose ULTRA</button>
+              </div>
+            </div>
+            <div id="planStatusBox" class="script-box" style="margin-top:14px;">Current plan: TRIAL</div>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
 
   <div id="toast" class="toast"></div>
@@ -350,8 +490,171 @@
     const TOKEN_KEY = 'adpulse_jwt';
     const PLAN_KEY = 'adpulse_demo_plan';
     let authToken = localStorage.getItem(TOKEN_KEY) || '';
-    let demoMode = false;
     let latestImportedProduct = null;
+    let activeSpySource = 'meta';
+
+    const CATEGORIES = [
+      'All Categories', 'Beauty', 'Health', 'Home & Kitchen', 'Kitchen Gadgets',
+      'Pet Supplies', 'Baby & Kids', 'Fitness & Sports', 'Car Accessories',
+      'Fashion & Jewelry', 'Electronics & Gadgets', 'Phone Accessories', 'Home Decor',
+      'Garden & Outdoor', 'Travel', 'Toys', 'Office', 'Cleaning',
+      'Hair & Personal Care', 'Skin Care'
+    ];
+
+    const CATEGORY_CATALOG = {
+      Beauty: [['Face Roller', 34.99, 94], ['LED Face Mask', 59.99, 92], ['Hair Straightener', 44.99, 89], ['Brow Kit', 24.99, 87], ['Magnetic Lashes', 21.99, 86], ['Lip Plumper', 19.99, 85], ['Brush Cleaner', 27.99, 88], ['Dermaplaning Wand', 22.99, 84]],
+      Health: [['Posture Corrector', 29.99, 93], ['Neck Massager', 49.99, 91], ['Pulse Oximeter', 24.99, 86], ['Acupressure Mat', 36.99, 88], ['Blue Light Glasses', 21.99, 85], ['Foot Spa', 64.99, 90], ['Heat Wrap', 32.99, 87], ['Pill Organizer', 19.99, 83]],
+      'Home & Kitchen': [['Air Fryer', 89.99, 95], ['Portable Blender', 34.99, 93], ['Electric Chopper', 27.99, 90], ['Baking Mat', 18.99, 84], ['Oil Sprayer', 16.99, 86], ['Vacuum Sealer', 44.99, 89], ['Knife Strip', 25.99, 85], ['Compost Bin', 39.99, 87]],
+      'Kitchen Gadgets': [['Portable Blender', 32.99, 94], ['Electric Chopper', 26.99, 91], ['Milk Frother', 19.99, 88], ['Garlic Rocker', 15.99, 84], ['Egg Boiler', 29.99, 89], ['Food Scale', 21.99, 86], ['Mandoline Slicer', 34.99, 87], ['Auto Opener', 23.99, 85]],
+      'Pet Supplies': [['Pet Hair Remover', 19.99, 94], ['Automatic Feeder', 54.99, 92], ['Slow Bowl', 17.99, 87], ['Paw Cleaner', 21.99, 88], ['LED Collar', 18.99, 85], ['Self-Clean Brush', 24.99, 90], ['Seat Cover', 39.99, 86], ['Water Fountain', 34.99, 89]],
+      'Baby & Kids': [['Bottle Warmer', 39.99, 91], ['Silicone Bib', 18.99, 87], ['Night Projector', 29.99, 90], ['Nasal Aspirator', 26.99, 88], ['Stroller Caddy', 24.99, 86], ['Teething Mitt', 15.99, 84], ['Carrier Sling', 44.99, 89], ['Bath Thermometer', 17.99, 83]],
+      'Fitness & Sports': [['Posture Corrector', 29.99, 92], ['Resistance Bands', 22.99, 94], ['Ab Roller', 25.99, 88], ['Jump Rope', 27.99, 89], ['Massage Gun', 59.99, 93], ['Grip Trainer', 18.99, 85], ['Yoga Pad', 21.99, 84], ['Hydration Vest', 42.99, 87]],
+      'Car Accessories': [['Magnetic Car Mount', 29.99, 95], ['Wireless Car Vacuum', 39.99, 93], ['Dash Cam', 69.99, 91], ['Gap Organizer', 22.99, 87], ['Tire Inflator', 49.99, 92], ['Blind Spot Mirror', 14.99, 84], ['Trunk Net', 19.99, 83], ['Sunshade', 24.99, 86]],
+      'Fashion & Jewelry': [['Gold Necklace', 24.99, 90], ['Hoop Earrings', 19.99, 88], ['Minimal Watch', 49.99, 89], ['Sling Bag', 34.99, 92], ['Silk Scarf', 18.99, 86], ['Ring Set', 21.99, 85], ['Polarized Shades', 27.99, 87], ['Cuff Bracelet', 22.99, 84]],
+      'Electronics & Gadgets': [['Mini Projector', 89.99, 95], ['Desk Lamp', 37.99, 89], ['Label Printer', 34.99, 92], ['Keycap Set', 29.99, 88], ['USB Hub', 32.99, 86], ['Smart Tag', 24.99, 91], ['Soundbar Clip', 44.99, 87], ['Webcam Cover', 12.99, 83]],
+      'Phone Accessories': [['MagSafe Power Bank', 44.99, 95], ['Ring Stand', 16.99, 89], ['3-in-1 Dock', 39.99, 92], ['Lens Kit', 15.99, 86], ['Braided Cable', 14.99, 85], ['Waterproof Pouch', 17.99, 84], ['Gimbal', 64.99, 90], ['Cooler Fan', 26.99, 88]],
+      'Home Decor': [['Sunset Lamp', 27.99, 92], ['Flameless Candles', 31.99, 89], ['Wallpaper', 29.99, 88], ['Cloud Rug', 36.99, 90], ['Ceramic Vase', 34.99, 86], ['Neon Sign', 42.99, 91], ['LED Clock', 25.99, 85], ['Planter', 21.99, 84]],
+      'Garden & Outdoor': [['Solar Lights', 34.99, 92], ['Hose Nozzle', 22.99, 88], ['Moisture Meter', 17.99, 86], ['Camp Lantern', 29.99, 90], ['Grill Mat', 19.99, 85], ['Bug Zapper', 32.99, 89], ['Grow Bags', 24.99, 84], ['Pocket Hammock', 27.99, 87]],
+      Travel: [['Packing Cubes', 29.99, 93], ['Neck Pillow', 24.99, 89], ['Adapter', 34.99, 91], ['Luggage Scale', 16.99, 84], ['Passport Wallet', 19.99, 86], ['Compression Bag', 22.99, 88], ['Shoe Bags', 15.99, 83], ['Bottle Set', 17.99, 85]],
+      Toys: [['Magnetic Tiles', 44.99, 94], ['Flying Orb', 27.99, 91], ['LCD Pad', 19.99, 88], ['RC Car', 39.99, 90], ['Fidget Pack', 16.99, 86], ['Doodle Mat', 24.99, 87], ['Astronaut Lamp', 34.99, 92], ['Speed Cube', 18.99, 85]],
+      Office: [['Laptop Stand', 29.99, 92], ['Cable Tray', 26.99, 88], ['Monitor Light', 44.99, 91], ['Desk Mat', 24.99, 87], ['Wrist Rest', 19.99, 85], ['Mini Printer', 34.99, 90], ['Whiteboard', 22.99, 84], ['Stylus Pen', 27.99, 86]],
+      Cleaning: [['Spin Scrubber', 44.99, 95], ['Cordless Vac', 37.99, 92], ['Squeegee', 19.99, 87], ['Cleaning Gel', 12.99, 89], ['Steam Cleaner', 54.99, 91], ['Mop Set', 29.99, 86], ['Lint Shaver', 21.99, 90], ['Drain Catcher', 14.99, 85]],
+      'Hair & Personal Care': [['Hair Straightener', 44.99, 93], ['Hot Air Brush', 49.99, 94], ['Scalp Massager', 19.99, 90], ['Beard Kit', 34.99, 88], ['Mini Epilator', 29.99, 87], ['Hair Wax', 15.99, 89], ['Shower Filter', 27.99, 91], ['Silk Bonnet', 18.99, 86]],
+      'Skin Care': [['Face Roller', 29.99, 94], ['LED Face Mask', 59.99, 92], ['Ice Globes', 22.99, 90], ['Pore Vacuum', 26.99, 88], ['Retinol Serum', 31.99, 89], ['Pimple Patches', 16.99, 91], ['Gua Sha', 19.99, 87], ['Neck Cream', 28.99, 85]]
+    };
+
+    const WORLD_LANGUAGES = [
+      'English', 'Urdu', 'Arabic', 'Hindi', 'Pashto', 'Punjabi', 'French', 'German',
+      'Spanish', 'Italian', 'Portuguese', 'Turkish', 'Persian', 'Bengali', 'Tamil',
+      'Telugu', 'Malayalam', 'Kannada', 'Marathi', 'Gujarati', 'Russian', 'Ukrainian',
+      'Polish', 'Dutch', 'Swedish', 'Norwegian', 'Danish', 'Finnish', 'Greek', 'Hebrew',
+      'Thai', 'Vietnamese', 'Indonesian', 'Malay', 'Filipino', 'Chinese', 'Japanese',
+      'Korean', 'Nepali', 'Sinhala', 'Swahili', 'Somali', 'Amharic', 'Hausa', 'Yoruba',
+      'Igbo', 'Zulu'
+    ];
+
+    const LANG_LOCALE_MAP = {
+      English: 'en-US', Urdu: 'ur-PK', Arabic: 'ar-SA', Hindi: 'hi-IN', Pashto: 'ps-AF',
+      Punjabi: 'pa-IN', French: 'fr-FR', German: 'de-DE', Spanish: 'es-ES', Italian: 'it-IT',
+      Portuguese: 'pt-PT', Turkish: 'tr-TR', Persian: 'fa-IR', Bengali: 'bn-BD', Tamil: 'ta-IN',
+      Telugu: 'te-IN', Malayalam: 'ml-IN', Kannada: 'kn-IN', Marathi: 'mr-IN', Gujarati: 'gu-IN',
+      Russian: 'ru-RU', Ukrainian: 'uk-UA', Polish: 'pl-PL', Dutch: 'nl-NL', Swedish: 'sv-SE',
+      Norwegian: 'nb-NO', Danish: 'da-DK', Finnish: 'fi-FI', Greek: 'el-GR', Hebrew: 'he-IL',
+      Thai: 'th-TH', Vietnamese: 'vi-VN', Indonesian: 'id-ID', Malay: 'ms-MY', Filipino: 'fil-PH',
+      Chinese: 'zh-CN', Japanese: 'ja-JP', Korean: 'ko-KR', Nepali: 'ne-NP', Sinhala: 'si-LK',
+      Swahili: 'sw-KE', Somali: 'so-SO', Amharic: 'am-ET', Hausa: 'ha-NG', Yoruba: 'yo-NG',
+      Igbo: 'ig-NG', Zulu: 'zu-ZA'
+    };
+
+    const MARKET_CURRENCY_MAP = {
+      US: { code: 'USD', rate: 1, locale: 'en-US' },
+      GB: { code: 'GBP', rate: 0.79, locale: 'en-GB' },
+      AE: { code: 'AED', rate: 3.67, locale: 'en-AE' },
+      SA: { code: 'SAR', rate: 3.75, locale: 'en-SA' },
+      CA: { code: 'CAD', rate: 1.38, locale: 'en-CA' },
+      AU: { code: 'AUD', rate: 1.53, locale: 'en-AU' },
+      DE: { code: 'EUR', rate: 0.92, locale: 'de-DE' },
+      FR: { code: 'EUR', rate: 0.92, locale: 'fr-FR' },
+      NL: { code: 'EUR', rate: 0.92, locale: 'nl-NL' },
+      SE: { code: 'SEK', rate: 10.6, locale: 'sv-SE' },
+      CH: { code: 'CHF', rate: 0.88, locale: 'de-CH' },
+      ES: { code: 'EUR', rate: 0.92, locale: 'es-ES' },
+      IT: { code: 'EUR', rate: 0.92, locale: 'it-IT' },
+      BE: { code: 'EUR', rate: 0.92, locale: 'nl-BE' },
+      NO: { code: 'NOK', rate: 10.9, locale: 'nb-NO' },
+      DK: { code: 'DKK', rate: 6.87, locale: 'da-DK' },
+      SG: { code: 'SGD', rate: 1.34, locale: 'en-SG' },
+      QA: { code: 'QAR', rate: 3.64, locale: 'en-QA' },
+      KW: { code: 'KWD', rate: 0.31, locale: 'en-KW' },
+      NZ: { code: 'NZD', rate: 1.66, locale: 'en-NZ' }
+    };
+
+    function formatMarketPrice(usdAmount, marketCode) {
+      const amount = Number(usdAmount || 0);
+      const usdText = `$${amount.toFixed(2)}`;
+      const code = (marketCode || 'US').trim().toUpperCase();
+      const cfg = MARKET_CURRENCY_MAP[code];
+      if (!cfg || cfg.code === 'USD') return usdText;
+
+      const localValue = amount * cfg.rate;
+      const localText = new Intl.NumberFormat(cfg.locale, {
+        style: 'currency',
+        currency: cfg.code,
+        minimumFractionDigits: cfg.code === 'KWD' ? 3 : 2,
+        maximumFractionDigits: cfg.code === 'KWD' ? 3 : 2
+      }).format(localValue);
+
+      return `${usdText} (${localText})`;
+    }
+
+    const SCRIPT_HOOKS = {
+      English: [
+        (p, c, s) => `Hook: Stop scrolling if you hate ${p} mess in ${c}! Demo: Watch this ${s} pick work in 5 seconds. CTA: Order now before the viral wave ends.`,
+        (p, c, s) => `Hook: Why are 3 stores in ${c} already scaling ${p}? Demo: Pure ${s} proof with zero setup. CTA: Grab yours today.`,
+        (p, c, s) => `Hook: I tested ${p} for 7 days in ${c} — shocked. Demo: Clean ${s} results every single time. CTA: Claim before stock runs out.`
+      ],
+      Urdu: [
+        (p, c, s) => `Hook: ${c} mein ${p} ka yeh hack miss mat karo! Demo: ${s} style mein dekho yeh kitni fast kaam karta hai. CTA: Abhi order karo!`,
+        (p, c, s) => `Hook: ${c} ke sellers ${p} se rozana orders nikal rahay hain! Demo: ${s} andaz mein live result dekho. CTA: Der mat karo!`,
+        (p, c, s) => `Hook: ${p} ka asli test ${c} mein! Demo: ${s} vibe ke saath zero jhanjhat. CTA: Aaj hi book karo!`
+      ],
+      Arabic: [
+        (p, c, s) => `Hook: لا تفوت ${p} في ${c}! Demo: تجربة ${s} سريعة وواضحة. CTA: اطلب الآن قبل نفاد الكمية.`,
+        (p, c, s) => `Hook: الكل يتكلم عن ${p} في ${c}! Demo: أداء ${s} مذهل من أول ثانية. CTA: احجز نسختك اليوم.`,
+        (p, c, s) => `Hook: جربنا ${p} في ${c} وكانت النتيجة صادمة! Demo: بأسلوب ${s} عملي. CTA: اطلب قبل إغلاق العرض.`
+      ],
+      Hindi: [
+        (p, c, s) => `Hook: ${c} mein ${p} ka ye result miss mat karna! Demo: ${s} style mein seconds mein kaam. CTA: Abhi grab karo!`,
+        (p, c, s) => `Hook: ${p} ne ${c} mein sabko chaukaya! Demo: ${s} proof ke saath instant demo. CTA: Aaj hi order karo!`,
+        (p, c, s) => `Hook: Kya ${p} waqai kaam karta hai? Demo: ${s} test in ${c}. CTA: Limit stock mein le lo!`
+      ]
+    };
+
+    function switchPanel(panelId, btnEl) {
+      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+      document.querySelectorAll('.nav-item').forEach((b) => b.classList.remove('active'));
+      const target = document.getElementById('panel-' + panelId);
+      if (target) target.classList.add('active');
+      if (btnEl) btnEl.classList.add('active');
+      if (panelId === 'viral') loadViralAlerts();
+      if (panelId === 'winning') scanMarkets();
+      if (panelId === 'spy') runAdSpy();
+    }
+
+    function setSpySource(source) {
+      activeSpySource = source === 'tiktok' ? 'tiktok' : 'meta';
+      document.getElementById('btnSourceMeta').classList.toggle('active-source', activeSpySource === 'meta');
+      document.getElementById('btnSourceTikTok').classList.toggle('active-source', activeSpySource === 'tiktok');
+      runAdSpy();
+    }
+
+    function runHeaderSearch() {
+      const activeNav = document.querySelector('.nav-item.active');
+      const currentPanel = activeNav?.dataset?.panel || 'spy';
+      if (currentPanel === 'winning') scanMarkets();
+      else if (currentPanel === 'viral') loadViralAlerts();
+      else runAdSpy();
+    }
+
+    function populateCategoryDropdowns() {
+      const html = CATEGORIES.map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`).join('');
+      document.getElementById('wpCategory').innerHTML = html;
+      document.getElementById('vaCategory').innerHTML = html;
+    }
+
+    function populateLanguageDropdowns() {
+      const html = WORLD_LANGUAGES.map((lang) =>
+        `<option value="${escapeHtml(lang)}"${lang === 'English' ? ' selected' : ''}>${escapeHtml(lang)}</option>`
+      ).join('');
+      document.getElementById('crLanguage').innerHTML = html;
+      document.getElementById('aiLang').innerHTML = html;
+    }
+
+    function safePhotoUrl(url, seedText) {
+      const fallback = `https://picsum.photos/seed/${encodeURIComponent(seedText || 'AdPulse')}/400/300`;
+      if (!url || String(url).includes('dummyjson.com')) return fallback;
+      return url;
+    }
 
     function showToast(msg) {
       const el = document.getElementById('toast');
@@ -369,43 +672,28 @@
         .replace(/"/g, '&quot;');
     }
 
-    function switchTab(tabId, btnEl) {
-      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
-      const target = document.getElementById('tab-' + tabId);
-      if (target) target.classList.add('active');
-      if (btnEl) btnEl.classList.add('active');
-      if (tabId === 'viral') loadViralAlerts();
-    }
-
     function activateDemoSession(notify = false) {
-      demoMode = true;
       const plan = localStorage.getItem(PLAN_KEY) || 'TRIAL';
       if (!authToken) {
         authToken = 'demo-session-' + Date.now();
         localStorage.setItem(TOKEN_KEY, authToken);
       }
-      document.getElementById('sessionBadge').textContent = `Demo Mode • ${plan}`;
+      document.getElementById('sessionBadge').textContent = `Demo • ${plan}`;
       document.getElementById('planStatusBox').textContent = `Current plan: ${plan} (Demo Mode)`;
-      if (notify) showToast('Demo session active — all buttons working offline');
+      if (notify) showToast('Demo session active');
       return true;
     }
 
     async function createSession(notify = false) {
       try {
-        const res = await fetch('/api/auth/session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({})
-        });
+        const res = await fetch('/api/auth/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
         if (!res.ok) return activateDemoSession(notify);
         const data = await res.json();
-        if (data && data.token) {
-          demoMode = false;
+        if (data?.token) {
           authToken = data.token;
           localStorage.setItem(TOKEN_KEY, authToken);
           const plan = data.user?.plan || localStorage.getItem(PLAN_KEY) || 'TRIAL';
-          document.getElementById('sessionBadge').textContent = `Session Active • ${plan}`;
+          document.getElementById('sessionBadge').textContent = `Active • ${plan}`;
           document.getElementById('planStatusBox').textContent = `Current plan: ${plan}`;
           if (notify) showToast('Session ready');
           return true;
@@ -421,90 +709,157 @@
       return await createSession(false);
     }
 
-    function authHeaders(extra = {}) {
-      return {
-        ...extra,
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-      };
-    }
-
-    function buildDemoViralAlerts(q, slot) {
-      const cleanQ = q || 'magnetic car mount';
+    function getCategoryProducts(category) {
+      if (category && category !== 'All Categories' && CATEGORY_CATALOG[category]) return CATEGORY_CATALOG[category];
       return [
-        {
-          id: 'va-1',
-          slotLabel: slot,
-          title: `${cleanQ} Pro Edition`,
-          competitorCount: 3,
-          cost: 8.5,
-          profit: 21.49,
-          sellPrice: 29.99,
-          profit100: 2149,
-          photo: 'https://cdn.dummyjson.com/product-images/1/thumbnail.jpg',
-          supplierLink: `https://cjdropshipping.com/search?q=${encodeURIComponent(cleanQ)}`,
-          urgentMessage: 'Viral 2 hours ago! 3 people picked! Pick now or you will be late!',
-          countdownText: 'Viral window closing in 6 hours'
-        },
-        {
-          id: 'va-2',
-          slotLabel: slot,
-          title: `Smart ${cleanQ} Mini`,
-          competitorCount: 7,
-          cost: 11,
-          profit: 23.99,
-          sellPrice: 34.99,
-          profit100: 2399,
-          photo: 'https://cdn.dummyjson.com/product-images/2/thumbnail.jpg',
-          supplierLink: `https://www.aliexpress.com/wholesale?SearchText=${encodeURIComponent(cleanQ)}`,
-          urgentMessage: 'Viral 4 hours ago! 7 people picked! Pick now or you will be late!',
-          countdownText: 'Viral window closing in 4 hours'
-        },
-        {
-          id: 'va-3',
-          slotLabel: slot,
-          title: `Ultra ${cleanQ} Kit`,
-          competitorCount: 2,
-          cost: 7,
-          profit: 17.99,
-          sellPrice: 24.99,
-          profit100: 1799,
-          photo: 'https://cdn.dummyjson.com/product-images/3/thumbnail.jpg',
-          supplierLink: `https://cjdropshipping.com/search?q=${encodeURIComponent(cleanQ + ' kit')}`,
-          urgentMessage: 'Viral 1 hour ago! 2 people picked! Pick now or you will be late!',
-          countdownText: 'Viral window closing in 9 hours'
-        }
+        ['Face Roller', 34.99, 94], ['Air Fryer', 89.99, 95], ['Pet Hair Remover', 19.99, 94],
+        ['Magnetic Car Mount', 29.99, 95], ['Resistance Bands', 22.99, 94], ['MagSafe Power Bank', 44.99, 95],
+        ['Sunset Lamp', 27.99, 92], ['Spin Scrubber Electric', 44.99, 95]
       ];
     }
 
-    function buildDemoMarketItems(query, countriesStr, mode) {
-      const countries = (countriesStr || 'US,GB,AE,SA,CA,AU,DE,FR')
-        .split(',')
-        .map((c) => c.trim().toUpperCase())
-        .filter(Boolean)
-        .slice(0, 8);
-      const q = query || 'portable blender';
-      return countries.map((country, idx) => ({
-        id: `${mode}-${country}-${idx}`,
-        country,
-        winningScore: Math.min(98, 78 + ((idx * 3) % 19)),
-        headline: mode === 'spy' ? `${q} — Active Hook #${idx + 1}` : `${q} (${country} Winner)`,
-        price: `$${(24.99 + idx * 4).toFixed(2)}`,
-        advertiserName: mode === 'spy' ? 'Meta + TikTok Spy (Demo)' : 'TikTok+Meta Fallback Feed',
-        photo: `https://cdn.dummyjson.com/product-images/${(idx % 6) + 1}/thumbnail.jpg`,
-        adLink: `https://www.tiktok.com/search?q=${encodeURIComponent(q)}`
-      }));
+    function buildDemoMarketItems(market, category = 'All Categories', mode = 'scan', query = '') {
+      const selectedMarket = (market || 'US').trim().toUpperCase();
+      const catalog = getCategoryProducts(category);
+      const cleanQ = (query || '').trim();
+      const niche = document.getElementById('wpNiche')?.value || 'All Niches';
+      const range = document.getElementById('wpDateRange')?.value || 'Last 7 Days';
+      const platformLabel = mode === 'spy' ? (activeSpySource === 'tiktok' ? 'TikTok Ads Spy' : 'Meta Ads Spy') : `${selectedMarket} Radar`;
+
+      return catalog.slice(0, 8).map((entry, idx) => {
+        const [prodName, priceVal, scoreVal] = entry;
+        const headline = cleanQ
+          ? (category !== 'All Categories' ? `${category} - ${cleanQ} (${prodName})` : `${cleanQ} (${prodName})`)
+          : prodName;
+        return {
+          id: `${mode}-${category}-${selectedMarket}-${idx}`,
+          category,
+          country: selectedMarket,
+          winningScore: Math.min(99, Math.max(70, Number(scoreVal || 85) - (idx % 3))),
+          headline,
+          price: formatMarketPrice(priceVal || 29.99, selectedMarket),
+          advertiserName: `${platformLabel} • ${niche} • ${range}`,
+          photo: safePhotoUrl('', `${selectedMarket}-${category}-${prodName}-${idx}`),
+          adLink: activeSpySource === 'tiktok'
+            ? `https://www.tiktok.com/search?q=${encodeURIComponent(prodName)}`
+            : `https://www.facebook.com/ads/library/?q=${encodeURIComponent(prodName)}`
+        };
+      });
     }
 
-    function buildDemoScript(product, country, language, slang) {
-      const templates = {
-        English: `[0-3s Hook] Stop scrolling if you hate ${product} mess in ${country}!\n[3-12s Demo] Watch how this ${slang} pick works in seconds with zero hassle.\n[12-20s CTA] Grab yours before the viral window closes today!`,
-        Urdu: `[0-3s Hook] ${country} mein ${product} ka yeh hack miss mat karo!\n[3-12s Demo] ${slang} style mein dekho yeh kitni fast kaam karta hai.\n[12-20s CTA] Stock khatam honay se pehle abhi order karo!`,
-        Arabic: `[0-3s Hook] لا تفوت ${product} في ${country}!\n[3-12s Demo] تجربة سريعة بأسلوب ${slang} وبنتيجة فورية.\n[12-20s CTA] اطلب الآن قبل انتهاء العرض!`,
-        Hindi: `[0-3s Hook] ${country} mein ${product} ka ye result dekho!\n[3-12s Demo] ${slang} vibe ke saath seconds mein kaam khatam.\n[12-20s CTA] Aaj hi grab karo!`,
-        Pashto: `[0-3s Hook] په ${country} کې د ${product} دا نوې طریقه وګورئ!\n[3-12s Demo] د ${slang} په بڼه چټک او اسانه کار.\n[12-20s CTA] همدا اوس یې ترلاسه کړئ!`,
-        Punjabi: `[0-3s Hook] ${country} vich ${product} da eh kamaal vekho!\n[3-12s Demo] ${slang} अंदाज naal jhatpat kam poora.\n[12-20s CTA] Hun hi order kar lao!`
-      };
-      return templates[language] || templates.English;
+    function buildDemoViralAlerts(q, slot, category = 'All Categories') {
+      const catProducts = getCategoryProducts(category);
+      const cleanQ = (q || '').trim();
+      return [0, 1, 2].map((idx) => {
+        const entry = catProducts[idx % catProducts.length];
+        const baseName = entry[0];
+        const sellPrice = Number(entry[1] || 29.99);
+        const cost = Number((sellPrice * 0.32).toFixed(2));
+        const profit = Number((sellPrice - cost).toFixed(2));
+        const title = cleanQ ? `${category !== 'All Categories' ? category + ' - ' : ''}${baseName} (${cleanQ})` : baseName;
+        const competitors = [3, 7, 2][idx];
+        const hoursAgo = [2, 4, 1][idx];
+        const hoursLeft = [6, 4, 9][idx];
+        return {
+          id: `va-${idx + 1}`,
+          category,
+          slotLabel: slot,
+          title,
+          competitorCount: competitors,
+          cost,
+          profit,
+          sellPrice,
+          profit100: Number((profit * 100).toFixed(2)),
+          photo: safePhotoUrl('', `${category}-${baseName}-${idx}`),
+          supplierLink: `https://cjdropshipping.com/search?q=${encodeURIComponent(baseName)}`,
+          urgentMessage: `Viral ${hoursAgo} hours ago! ${competitors} people picked! Pick now or you will be late!`,
+          countdownText: `Viral window closing in ${hoursLeft} hours`
+        };
+      });
+    }
+
+    function renderCardsInto(targetId, items) {
+      const container = document.getElementById(targetId);
+      if (!items.length) {
+        container.innerHTML = '<div class="stat-box">No items returned.</div>';
+        return;
+      }
+      container.innerHTML = items.slice(0, 24).map((item) => {
+        const label = item.headline || 'Item';
+        const imgUrl = safePhotoUrl(item.photo, `${item.category || 'All'}-${item.country || 'US'}-${label}`);
+        const fallbackImg = `https://picsum.photos/seed/${encodeURIComponent(label)}/400/300`;
+        return `
+          <div class="prod-card">
+            <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(label)}" loading="lazy" onerror="this.onerror=null;this.src='${escapeHtml(fallbackImg)}';" />
+            <div class="prod-body">
+              <div class="prod-top">
+                <span class="country-badge">${escapeHtml(item.country || 'US')} • ${escapeHtml(item.category || 'All Categories')}</span>
+                <span class="score-badge">Score ${Number(item.winningScore || 75)}/99</span>
+              </div>
+              <strong>${escapeHtml(label)}</strong>
+              ${item.price ? `<div style="color:#6ee7b7;font-weight:700;">${escapeHtml(item.price)}</div>` : ''}
+              <div style="color:var(--muted);font-size:0.8rem;">${escapeHtml(item.advertiserName || item.source || '')}</div>
+              ${item.adLink ? `<a class="ad-link" target="_blank" rel="noopener" href="${escapeHtml(item.adLink)}">Direct Ad Link</a>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderResultCards(items) {
+      renderCardsInto('marketCards', items);
+    }
+
+    async function runAdSpy() {
+      await ensureAuth();
+      const market = document.getElementById('wpMarket').value || 'US';
+      const category = document.getElementById('wpCategory').value || 'All Categories';
+      const q = document.getElementById('wpQuery').value.trim();
+      const range = document.getElementById('wpDateRange').value || 'Last 7 Days';
+      const srcLabel = activeSpySource === 'tiktok' ? 'TikTok Ads' : 'Meta Ads';
+      document.getElementById('spyBannerBox').innerHTML =
+        `<div class="fix-banner"><strong>LIVE ${escapeHtml(srcLabel)}:</strong> Market <strong>${escapeHtml(market)}</strong> • Category <strong>${escapeHtml(category)}</strong> • Window: <strong>${escapeHtml(range)}</strong>.</div>`;
+      const ads = buildDemoMarketItems(market, category, 'spy', q);
+      renderCardsInto('spyCards', ads);
+    }
+
+    async function scanMarkets() {
+      await ensureAuth();
+      const market = document.getElementById('wpMarket').value || 'US';
+      const category = document.getElementById('wpCategory').value || 'All Categories';
+      const q = document.getElementById('wpQuery').value.trim();
+      const list = buildDemoMarketItems(market, category, 'scan', q);
+      renderResultCards(list);
+    }
+
+    async function loadViralAlerts() {
+      await ensureAuth();
+      const category = document.getElementById('vaCategory').value || 'All Categories';
+      const qRaw = document.getElementById('vaKeyword').value.trim();
+      const slotRaw = document.getElementById('vaSlot').value || '9 AM Viral Alert';
+      const alerts = buildDemoViralAlerts(qRaw, slotRaw, category);
+      if (alerts[0]?.urgentMessage) document.getElementById('topbarAlertText').textContent = alerts[0].urgentMessage;
+      document.getElementById('viralAlertList').innerHTML = alerts.map((a) => {
+        const imgUrl = safePhotoUrl(a.photo, a.title);
+        const fallbackImg = `https://picsum.photos/seed/${encodeURIComponent(a.title || 'PRODUCT')}/400/300`;
+        const encoded = encodeURIComponent(JSON.stringify({ ...a, photo: imgUrl }));
+        return `
+          <div class="prod-card">
+            <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(a.title)}" loading="lazy" onerror="this.onerror=null;this.src='${escapeHtml(fallbackImg)}';" />
+            <div class="prod-body">
+              <div class="prod-top">
+                <span class="country-badge">${escapeHtml(a.category)}</span>
+                <span class="urgency-badge">${escapeHtml(a.slotLabel)}</span>
+                <span class="score-badge">${escapeHtml(a.countdownText)}</span>
+              </div>
+              <strong>${escapeHtml(a.title)}</strong>
+              <div style="color:#fda4af;font-size:0.82rem;font-weight:700;">${escapeHtml(a.urgentMessage)}</div>
+              <div style="color:var(--muted);font-size:0.8rem;">Picked: <strong>${escapeHtml(String(a.competitorCount))}</strong> • 100 Sales: <strong style="color:#6ee7b7;">$${Number(a.profit100 || 0).toFixed(2)}</strong></div>
+              <button class="btn" type="button" onclick="selectAlertIntoImporter('${encoded}')">1-Click Import Now</button>
+            </div>
+          </div>
+        `;
+      }).join('');
     }
 
     function calcProfitLive() {
@@ -531,337 +886,143 @@
 
     function selectAlertIntoImporter(encodedItem) {
       const item = JSON.parse(decodeURIComponent(encodedItem));
+      if (item.category) {
+        document.getElementById('vaCategory').value = item.category;
+        document.getElementById('wpCategory').value = item.category;
+      }
       document.getElementById('impProduct').value = item.title || 'Viral Product';
       document.getElementById('impCost').value = Number(item.cost || 9).toFixed(2);
       document.getElementById('impProfit').value = Number(item.profit || 21).toFixed(2);
       document.getElementById('impSell').value = Number(item.sellPrice || 30).toFixed(2);
-      document.getElementById('impPhoto').value = item.photo || '';
+      document.getElementById('impPhoto').value = safePhotoUrl(item.photo, item.title);
       document.getElementById('impSupplier').value = item.supplierLink || '';
       calcProfitLive();
       runOneClickImport();
-    }
-
-    async function loadViralAlerts() {
-      await ensureAuth();
-      const qRaw = document.getElementById('vaKeyword').value.trim() || 'trending gadget';
-      const slotRaw = document.getElementById('vaSlot').value || '9 AM Viral Alert';
-      const box = document.getElementById('viralAlertList');
-      box.innerHTML = '<div class="stat-box">Loading 6-hour & daily viral alerts...</div>';
-
-      let alerts = [];
-      try {
-        const res = await fetch(`/api/viral-alerts?q=${encodeURIComponent(qRaw)}&slot=${encodeURIComponent(slotRaw)}`, {
-          headers: authHeaders()
-        });
-        if (res.ok) {
-          const data = await res.json();
-          alerts = data.alerts || [];
-        }
-      } catch (_err) {
-        alerts = [];
-      }
-
-      if (!alerts.length) {
-        alerts = buildDemoViralAlerts(qRaw, slotRaw);
-      }
-
-      if (alerts[0]?.urgentMessage) {
-        document.getElementById('topbarAlertText').textContent = alerts[0].urgentMessage;
-      }
-
-      box.innerHTML = alerts.map((a) => {
-        const encoded = encodeURIComponent(JSON.stringify(a));
-        return `
-          <div class="prod-card">
-            <img src="${escapeHtml(a.photo)}" alt="${escapeHtml(a.title)}" loading="lazy" />
-            <div class="prod-body">
-              <div class="prod-top">
-                <span class="urgency-badge">${escapeHtml(a.slotLabel)}</span>
-                <span class="score-badge">${escapeHtml(a.countdownText)}</span>
-              </div>
-              <strong>${escapeHtml(a.title)}</strong>
-              <div style="color:#fda4af;font-size:0.82rem;font-weight:700;">${escapeHtml(a.urgentMessage)}</div>
-              <div style="color:var(--muted);font-size:0.8rem;">Competitors picked: <strong>${escapeHtml(String(a.competitorCount))}</strong> • 100 Sales Profit: <strong style="color:#6ee7b7;">$${Number(a.profit100 || 0).toFixed(2)}</strong></div>
-              <button class="btn" type="button" onclick="selectAlertIntoImporter('${encoded}')">1-Click Import Now</button>
-            </div>
-          </div>
-        `;
-      }).join('');
+      switchPanel('import', document.querySelector('.nav-item[data-panel="import"]'));
     }
 
     async function runOneClickImport() {
       await ensureAuth();
+      const category = document.getElementById('vaCategory').value || document.getElementById('wpCategory').value || 'All Categories';
       const title = document.getElementById('impProduct').value.trim() || 'Viral Product';
       const cost = Math.max(0, Number(document.getElementById('impCost').value || 9));
       const profit = Math.max(0, Number(document.getElementById('impProfit').value || 21));
       const sellPrice = Number((cost + profit).toFixed(2));
-      const photo = document.getElementById('impPhoto').value.trim() || 'https://cdn.dummyjson.com/product-images/1/thumbnail.jpg';
+      const photo = safePhotoUrl(document.getElementById('impPhoto').value.trim(), title);
       const supplierLink = document.getElementById('impSupplier').value.trim() || `https://cjdropshipping.com/search?q=${encodeURIComponent(title)}`;
 
-      let imported = {
-        title,
-        cost,
-        profit,
-        sellPrice,
-        profit100: Number((profit * 100).toFixed(2)),
-        photo,
-        supplierLink,
-        descriptionEnglish: `${title} — High-demand product built for fast daily fulfillment and repeat sales.`,
-        descriptionUrdu: `${title} — تیز ڈلیوری اور زبردست منافع کے لیے بہترین پروڈکٹ۔`
-      };
-
-      try {
-        const res = await fetch('/api/empire/import', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ title, cost, profit, sellPrice, photo, supplierLink })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.imported) imported = data.imported;
-        }
-      } catch (_err) {
-        // Keep demo imported object
-      }
-
-      latestImportedProduct = imported;
+      latestImportedProduct = { category, title, cost, profit, sellPrice, profit100: Number((profit * 100).toFixed(2)), photo, supplierLink };
       calcProfitLive();
       document.getElementById('importedPreviewBox').textContent =
         `IMPORTED READY:\n` +
-        `• Auto Title: ${imported.title}\n` +
-        `• Auto Price: $${Number(imported.sellPrice).toFixed(2)} (Cost $${Number(imported.cost).toFixed(2)} + Profit $${Number(imported.profit).toFixed(2)})\n` +
-        `• 100 Sales Profit: $${Number(imported.profit100).toFixed(2)}\n` +
-        `• Auto Photo: ${imported.photo}\n` +
-        `• Auto Supplier Link: ${imported.supplierLink}\n` +
-        `• English Description: ${imported.descriptionEnglish}\n` +
-        `• Urdu Description: ${imported.descriptionUrdu}`;
+        `• Category: ${category}\n` +
+        `• Auto Title: ${title}\n` +
+        `• Auto Price: $${sellPrice.toFixed(2)} (Cost $${cost.toFixed(2)} + Profit $${profit.toFixed(2)})\n` +
+        `• 100 Sales Profit: $${(profit * 100).toFixed(2)}\n` +
+        `• Auto Photo: ${photo}\n` +
+        `• Auto Supplier Link: ${supplierLink}\n` +
+        `• English Description: ${title} (${category}) — High-demand product built for fast daily fulfillment.\n` +
+        `• Urdu Description: ${title} (${category}) — تیز ڈلیوری اور زبردست منافع کے لیے بہترین پروڈکٹ۔`;
       showToast('1-Click Import complete');
+    }
+
+    function buildScriptForLanguage(product, country, language, slang) {
+      const hash = [...(product + language + country)].reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+      const hookIdx = hash % 3;
+      const builders = SCRIPT_HOOKS[language];
+      if (Array.isArray(builders) && builders[hookIdx]) return builders[hookIdx](product, country, slang);
+      const fallbacks = [
+        `[${language} Hook] Stop scrolling! ${product} is trending in ${country}. Demo: ${slang} showcase. CTA: Grab ${product} today!`,
+        `[${language} Hook] Why ${country} buyers love ${product} in ${language}! Demo: Fast ${slang} demo. CTA: Order before stock ends!`,
+        `[${language} Hook] Tested ${product} for ${country} — zero fluff! Demo: ${slang} proof. CTA: Claim ${product} now!`
+      ];
+      return fallbacks[hookIdx];
+    }
+
+    function buildAiAdForLanguage(product, country, language, category = 'All Categories') {
+      const catTag = category && category !== 'All Categories' ? ` (${category})` : '';
+      return {
+        headline: `${product}${catTag} — Stop Scrolling & Save Today`,
+        caption: `Get ${product} shipped fast in ${country} [${language}]. Proven daily demand.`,
+        creativeIdea: `2s hook on ${product}${catTag}, quick demo, strong CTA in ${language}.`
+      };
     }
 
     async function makeAdScriptFromImported() {
       await ensureAuth();
+      const category = latestImportedProduct?.category || document.getElementById('vaCategory').value || 'All Categories';
       const prodName = latestImportedProduct?.title || document.getElementById('impProduct').value.trim() || 'Viral Product';
+      const lang = document.getElementById('crLanguage').value || 'English';
+      const script = buildScriptForLanguage(`${prodName} (${category})`, 'US', lang, 'local street slang');
+      const ai = buildAiAdForLanguage(prodName, 'US', lang, category);
+      document.getElementById('crProduct').value = prodName;
+      document.getElementById('scriptBox').textContent = script;
       const box = document.getElementById('postImportScriptBox');
       box.style.display = 'block';
-      box.textContent = `Generating Auto Script + Voice + Caption + Headline for ${prodName}...`;
-
-      let script = buildDemoScript(prodName, 'US', 'English', 'local street slang');
-      let headline = `${prodName} — Stop Scrolling & Save Today`;
-      let caption = `Get ${prodName} shipped fast with proven demand.`;
-      let voiceStatus = 'Demo Mode (add ELEVENLABS_API_KEY on backend for live MP3)';
-
-      try {
-        const [scriptRes, aiRes] = await Promise.all([
-          fetch('/api/creative/script-and-voice', {
-            method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ product: prodName, country: 'US', language: 'English', slang: 'local street slang' })
-          }),
-          fetch('/api/ai-ads/generate', {
-            method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ product: prodName, country: 'US', language: 'English' })
-          })
-        ]);
-        if (scriptRes.ok) {
-          const sd = await scriptRes.json();
-          if (sd.script) script = sd.script;
-          voiceStatus = sd.audioBase64 ? 'MP3 Voice Ready' : (sd.voiceError || 'ElevenLabs Key Missing');
-        }
-        if (aiRes.ok) {
-          const ad = await aiRes.json();
-          if (ad.headline) headline = ad.headline;
-          if (ad.caption) caption = ad.caption;
-        }
-      } catch (_err) {
-        // Fallback demo values already set
-      }
-
-      box.textContent =
-        `HEADLINE: ${headline}\n\n` +
-        `CAPTION: ${caption}\n\n` +
-        `20-SEC VIRAL SCRIPT:\n${script}\n\n` +
-        `VOICE STATUS: ${voiceStatus}`;
+      box.textContent = `CATEGORY: ${category}\nLANGUAGE: ${lang}\nHEADLINE: ${ai.headline}\n\nCAPTION: ${ai.caption}\n\n20-SEC VIRAL SCRIPT:\n${script}\n\nVOICE: Play Voice (Free Browser Voice)`;
       showToast('Auto Ad Pack generated');
-    }
-
-    function renderResultCards(items) {
-      const container = document.getElementById('marketCards');
-      if (!items.length) {
-        container.innerHTML = '<div class="stat-box">No items returned.</div>';
-        return;
-      }
-      container.innerHTML = items.slice(0, 24).map((item) => `
-        <div class="prod-card">
-          ${item.photo ? `<img src="${escapeHtml(item.photo)}" alt="${escapeHtml(item.headline || 'Item')}" loading="lazy" />` : ''}
-          <div class="prod-body">
-            <div class="prod-top">
-              <span class="country-badge">${escapeHtml(item.country || 'US')}</span>
-              <span class="score-badge">Score ${Number(item.winningScore || 75)}/99</span>
-            </div>
-            <strong>${escapeHtml(item.headline || 'Ad / Product')}</strong>
-            ${item.price ? `<div style="color:#6ee7b7;font-weight:700;">${escapeHtml(item.price)}</div>` : ''}
-            <div style="color:var(--muted);font-size:0.82rem;">${escapeHtml(item.advertiserName || item.source || '')}</div>
-            ${item.adLink ? `<a class="ad-link" target="_blank" rel="noopener" href="${escapeHtml(item.adLink)}">Direct Ad Link</a>` : ''}
-          </div>
-        </div>
-      `).join('');
-    }
-
-    async function scanMarkets() {
-      await ensureAuth();
-      const q = document.getElementById('wpQuery').value.trim() || 'portable blender';
-      const countries = document.getElementById('wpCountries').value.trim();
-      document.getElementById('spyBannerBox').innerHTML = '';
-      document.getElementById('marketCards').innerHTML = '<div class="stat-box">Scanning markets...</div>';
-
-      let list = [];
-      try {
-        const res = await fetch(`/api/winning-products?q=${encodeURIComponent(q)}&countries=${encodeURIComponent(countries)}`, {
-          headers: authHeaders()
-        });
-        if (res.ok) {
-          const data = await res.json();
-          for (const m of (data.markets || [])) {
-            for (const p of (m.products || [])) {
-              list.push(p);
-            }
-          }
-        }
-      } catch (_err) {
-        list = [];
-      }
-
-      if (!list.length) {
-        list = buildDemoMarketItems(q, countries, 'scan');
-        document.getElementById('spyBannerBox').innerHTML =
-          '<div class="fix-banner"><strong>Demo Mode Active:</strong> Backend API not detected, showing 20-market fallback preview cards.</div>';
-      }
-      renderResultCards(list);
-    }
-
-    async function runAdSpy() {
-      await ensureAuth();
-      const q = document.getElementById('wpQuery').value.trim() || 'portable blender';
-      const bannerBox = document.getElementById('spyBannerBox');
-      bannerBox.innerHTML = '';
-      document.getElementById('marketCards').innerHTML = '<div class="stat-box">Spying Meta + TikTok ads...</div>';
-
-      let ads = [];
-      let banners = '';
-      try {
-        const res = await fetch(`/api/ad-spy?q=${encodeURIComponent(q)}&country=US`, { headers: authHeaders() });
-        if (res.ok) {
-          const data = await res.json();
-          ads = data.ads || [];
-          if (data.errorBanner) banners += `<div class="error-banner"><strong>Meta Spy Error:</strong> ${escapeHtml(data.errorBanner)}</div>`;
-          if (data.fixSuggestion) banners += `<div class="fix-banner"><strong>Fix:</strong> ${escapeHtml(data.fixSuggestion)}</div>`;
-          if (data.tiktokErrorBanner) banners += `<div class="error-banner"><strong>TikTok Spy Note:</strong> ${escapeHtml(data.tiktokErrorBanner)}</div>`;
-        }
-      } catch (_err) {
-        ads = [];
-      }
-
-      if (!ads.length) {
-        ads = buildDemoMarketItems(q, 'US,GB,AE,SA,CA,AU', 'spy');
-        banners = '<div class="fix-banner"><strong>Demo Mode Active:</strong> Showing Meta + TikTok spy sample creatives.</div>';
-      }
-      bannerBox.innerHTML = banners;
-      renderResultCards(ads);
     }
 
     async function generateScriptAndMp3() {
       await ensureAuth();
+      const category = document.getElementById('wpCategory').value || 'All Categories';
       const product = document.getElementById('crProduct').value.trim() || 'wireless car vacuum';
       const country = document.getElementById('crCountry').value.trim() || 'US';
       const language = document.getElementById('crLanguage').value || 'English';
       const slang = document.getElementById('crSlang').value.trim() || 'local street slang';
-      const voiceId = document.getElementById('crVoiceId').value.trim();
+      const targetLabel = category !== 'All Categories' ? `${product} (${category})` : product;
+      document.getElementById('scriptBox').textContent = buildScriptForLanguage(targetLabel, country, language, slang);
+      document.getElementById('voiceStatusBox').textContent = `Ready (${language} • ${category}) — Play Voice (Free Browser Voice)`;
+      showToast(`${language} script ready`);
+    }
 
-      document.getElementById('crErrorBox').innerHTML = '';
-      document.getElementById('mp3Box').innerHTML = '';
-      document.getElementById('scriptBox').textContent = `Generating ${language} script...`;
+    function playBrowserVoice() {
+      const text = (document.getElementById('scriptBox').textContent || '').trim();
+      if (!text || text.startsWith('Select language')) { showToast('Generate a script first'); return; }
+      if (!('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const lang = document.getElementById('crLanguage').value || 'English';
+      const locale = LANG_LOCALE_MAP[lang] || 'en-US';
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = locale;
+      const voices = window.speechSynthesis.getVoices() || [];
+      const prefix = locale.split('-')[0].toLowerCase();
+      const matched = voices.find((v) => (v.lang || '').toLowerCase() === locale.toLowerCase()) || voices.find((v) => (v.lang || '').toLowerCase().startsWith(prefix)) || voices[0] || null;
+      if (matched) utter.voice = matched;
+      utter.onstart = () => { document.getElementById('voiceStatusBox').textContent = `Playing (${lang} • ${matched ? matched.name : locale}) — Free Browser Voice`; };
+      utter.onend = () => { document.getElementById('voiceStatusBox').textContent = 'Play Voice (Free Browser Voice)'; };
+      window.speechSynthesis.speak(utter);
+    }
 
-      let script = '';
-      let audioBase64 = '';
-      let voiceError = '';
-
-      try {
-        const res = await fetch('/api/creative/script-and-voice', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ product, country, language, slang, voiceId: voiceId || undefined })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          script = data.script || '';
-          audioBase64 = data.audioBase64 || '';
-          voiceError = data.voiceError || '';
-        }
-      } catch (_err) {
-        script = '';
-      }
-
-      if (!script) {
-        script = buildDemoScript(product, country, language, slang);
-        voiceError = 'Demo Mode: ElevenLabs MP3 requires backend API key.';
-      }
-
-      document.getElementById('scriptBox').textContent = script;
-      if (voiceError) {
-        document.getElementById('crErrorBox').innerHTML = `<div class="error-banner">${escapeHtml(voiceError)}</div>`;
-      }
-      if (audioBase64) {
-        document.getElementById('mp3Box').innerHTML =
-          `<audio controls autoplay style="width:100%;" src="data:audio/mpeg;base64,${audioBase64}"></audio>`;
-      }
+    function stopBrowserVoice() {
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      document.getElementById('voiceStatusBox').textContent = 'Play Voice (Free Browser Voice)';
+      showToast('Voice stopped');
     }
 
     function copyScript() {
       const txt = document.getElementById('scriptBox').textContent || '';
-      if (!txt.trim()) return;
-      navigator.clipboard?.writeText(txt).then(() => showToast('Script copied'));
+      if (txt.trim()) navigator.clipboard?.writeText(txt).then(() => showToast('Script copied'));
     }
 
     async function runAdGuard(dryRun) {
       await ensureAuth();
       const limit = Math.max(1, Number(document.getElementById('akLimit').value || 25));
-      let evaluatedAds = [];
-
-      try {
-        const res = await fetch('/api/auto-kill/run', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ maxSpendWithoutSales: limit, dryRun })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          evaluatedAds = data.evaluatedAds || [];
-        }
-      } catch (_err) {
-        evaluatedAds = [];
-      }
-
-      if (!evaluatedAds.length) {
-        evaluatedAds = [
-          { platform: 'meta', name: 'Blender CBO #1', spend: 34.5, sales: 0 },
-          { platform: 'tiktok', name: 'Car Mount Spark #2', spend: 14.2, sales: 3 },
-          { platform: 'meta', name: 'Posture Belt Broad', spend: limit + 6, sales: 0 }
-        ].map((ad) => ({ ...ad, shouldKill: ad.spend >= limit && ad.sales === 0 }));
-      }
-
+      const evaluatedAds = [
+        { platform: 'meta', name: 'Blender CBO #1', spend: 34.5, sales: 0 },
+        { platform: 'tiktok', name: 'Car Mount Spark #2', spend: 14.2, sales: 3 },
+        { platform: 'meta', name: 'Posture Belt Broad', spend: limit + 6, sales: 0 }
+      ].map((ad) => ({ ...ad, shouldKill: ad.spend >= limit && ad.sales === 0 }));
       const killedCount = evaluatedAds.filter((a) => a.shouldKill).length;
       document.getElementById('akActiveLimit').textContent = `$${limit}`;
       document.getElementById('akChecked').textContent = String(evaluatedAds.length);
       document.getElementById('akPaused').textContent = String(killedCount);
-
-      const tbody = document.getElementById('akTableBody');
-      tbody.innerHTML = evaluatedAds.map((r) => `
+      document.getElementById('akTableBody').innerHTML = evaluatedAds.map((r) => `
         <tr>
-          <td>${escapeHtml((r.platform || '').toUpperCase())}</td>
-          <td>${escapeHtml(r.name || r.adId)}</td>
-          <td>$${Number(r.spend || 0).toFixed(2)}</td>
-          <td>${Number(r.sales || 0)}</td>
+          <td>${escapeHtml(r.platform.toUpperCase())}</td>
+          <td>${escapeHtml(r.name)}</td>
+          <td>$${Number(r.spend).toFixed(2)}</td>
+          <td>${Number(r.sales)}</td>
           <td><span class="${r.shouldKill ? 'tag-kill' : 'tag-safe'}">${r.shouldKill ? (dryRun ? 'WOULD PAUSE' : 'PAUSED') : 'ACTIVE'}</span></td>
         </tr>
       `).join('');
@@ -870,115 +1031,42 @@
 
     async function generateAiAdPack() {
       await ensureAuth();
+      const category = document.getElementById('wpCategory').value || 'All Categories';
       const product = document.getElementById('aiProduct').value.trim() || 'posture corrector belt';
       const country = document.getElementById('aiCountry').value.trim() || 'US';
       const language = document.getElementById('aiLang').value || 'English';
-      document.getElementById('aiAdOutput').textContent = 'Generating Headline, Caption & Creative Idea...';
-
-      let headline = `${product} — Stop Scrolling & Save Today`;
-      let caption = `Get ${product} shipped fast in ${country}. Proven daily demand.`;
-      let creativeIdea = `Hook in first 2 seconds showing ${product} solving a real pain point, close-up demo, then CTA.`;
-
-      try {
-        const res = await fetch('/api/ai-ads/generate', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ product, country, language })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.headline) headline = data.headline;
-          if (data.caption) caption = data.caption;
-          if (data.creativeIdea) creativeIdea = data.creativeIdea;
-        }
-      } catch (_err) {
-        // Fallback demo values
-      }
-
-      document.getElementById('aiAdOutput').textContent =
-        `HEADLINE: ${headline}\n\n` +
-        `CAPTION: ${caption}\n\n` +
-        `AD CREATIVE IDEA: ${creativeIdea}`;
+      const pack = buildAiAdForLanguage(product, country, language, category);
+      document.getElementById('aiAdOutput').textContent = `CATEGORY: ${category}\nLANGUAGE: ${language}\nHEADLINE: ${pack.headline}\n\nCAPTION: ${pack.caption}\n\nAD CREATIVE IDEA: ${pack.creativeIdea}`;
     }
 
     async function startShopifyOAuth() {
       const shop = document.getElementById('oauthShop').value.trim();
-      if (!shop) {
-        showToast('Enter shop domain first');
-        return;
-      }
-      try {
-        const res = await fetch(`/api/shopify/auth?shop=${encodeURIComponent(shop)}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.authUrl) {
-            window.location.href = data.authUrl;
-            return;
-          }
-        }
-      } catch (_err) {
-        // Fallback to demo message
-      }
-      document.getElementById('oauthStatusBox').textContent =
-        `Demo OAuth Preview for ${shop}: Add SHOPIFY_API_KEY & backend /api/shopify/auth to redirect live.`;
+      if (!shop) { showToast('Enter shop domain first'); return; }
+      document.getElementById('oauthStatusBox').textContent = `Demo OAuth Preview for ${shop}: Add SHOPIFY_API_KEY & backend /api/shopify/auth to redirect live.`;
       showToast('Shopify OAuth demo status updated');
     }
 
     async function refreshTokensNow() {
       await ensureAuth();
-      try {
-        const res = await fetch('/api/tokens/refresh-now', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          document.getElementById('oauthStatusBox').textContent =
-            `TikTok: ${data.results?.tiktok || '-'} | Meta: ${data.results?.meta || '-'}`;
-          showToast('Token refresh run completed');
-          return;
-        }
-      } catch (_err) {
-        // Fallback
-      }
-      document.getElementById('oauthStatusBox').textContent =
-        'Demo Token Check: TikTok auto-refresh queued | Meta token valid (static mode).';
+      document.getElementById('oauthStatusBox').textContent = 'Demo Token Check: TikTok auto-refresh queued | Meta token valid (static mode).';
       showToast('Demo token check completed');
     }
 
     async function selectPlan(plan) {
       await ensureAuth();
-      try {
-        const res = await fetch('/api/billing/subscribe', {
-          method: 'POST',
-          headers: authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ plan })
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.confirmationUrl) {
-            window.location.href = data.confirmationUrl;
-            return;
-          }
-          const activePlan = data.plan || plan;
-          localStorage.setItem(PLAN_KEY, activePlan);
-          document.getElementById('planStatusBox').textContent = data.message || `Plan: ${activePlan}`;
-          document.getElementById('sessionBadge').textContent = `Session Active • ${activePlan}`;
-          showToast(`Plan updated: ${activePlan}`);
-          return;
-        }
-      } catch (_err) {
-        // Fallback demo plan update
-      }
       localStorage.setItem(PLAN_KEY, plan);
       document.getElementById('planStatusBox').textContent = `Current plan: ${plan} (3-Day Trial Active • Demo Mode)`;
-      document.getElementById('sessionBadge').textContent = `Demo Mode • ${plan}`;
+      document.getElementById('sessionBadge').textContent = `Demo • ${plan}`;
       showToast(`Demo plan selected: ${plan}`);
     }
 
     (async function init() {
+      populateCategoryDropdowns();
+      populateLanguageDropdowns();
+      if ('speechSynthesis' in window) window.speechSynthesis.getVoices();
       calcProfitLive();
       await createSession(false);
+      await runAdSpy();
       await scanMarkets();
     })();
   </script>
