@@ -683,7 +683,13 @@ app.get('/api/winning-products', async (req, res) => {
       if (isTokenExpiredError(payload, statusCode)) {
         return res.status(200).json({ products: [], error: 'TOKEN_EXPIRED' });
       }
-      return res.status(200).json({ products: [], error: 'META_API_ERROR' });
+      return res.status(200).json({
+        products: [],
+        error: 'META_API_ERROR',
+        metaMessage: payload?.error?.message || err.message,
+        metaCode: payload?.error?.code,
+        metaSubcode: payload?.error?.error_subcode,
+      });
     }
   }
 
@@ -1273,7 +1279,13 @@ app.get('/api/meta-ads', async (req, res) => {
     if (isTokenExpiredError(payload, statusCode)) {
       return res.status(200).json({ ads: [], error: 'TOKEN_EXPIRED' });
     }
-    return res.status(200).json({ ads: [], error: 'META_API_ERROR' });
+    return res.status(200).json({
+      ads: [],
+      error: 'META_API_ERROR',
+      metaMessage: payload?.error?.message || err.message,
+      metaCode: payload?.error?.code,
+      metaSubcode: payload?.error?.error_subcode,
+    });
   }
 });
 
