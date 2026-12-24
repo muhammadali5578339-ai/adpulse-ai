@@ -1,3 +1,4 @@
+// Total lines: 760
 /**
  * AdPulse AI — Merged Backend (Single Express App + MongoDB + All 17 Features + Viral Empire)
  */
@@ -34,6 +35,11 @@ const JWT_SECRET = process.env.JWT_SECRET || 'adpulse-dev-secret-123';
 const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2025-01';
 const META_GRAPH_VERSION = 'v21.0';
 const TIKTOK_REFRESH_URL = 'https://business-api.tiktok.com/open_api/oauth2/refresh_token/';
+const SYSTEM_TOKEN =
+  process.env.META_SYSTEM_TOKEN ||
+  process.env.META_AD_LIBRARY_TOKEN ||
+  process.env.META_ACCESS_TOKEN ||
+  '';
 
 const TOP_20_MARKETS = [
   'US', 'GB', 'FR', 'DE', 'AE', 'SA', 'CA', 'AU', 'NL', 'SE',
@@ -264,6 +270,41 @@ async function checkAndIncrementQuota(userDoc, type) {
   };
 }
 
+function extractBearerToken(req) {
+  const authHeader = req && req.headers ? req.headers.authorization || '' : '';
+  if (!authHeader) return '';
+  const parts = String(authHeader).trim().split(/\s+/);
+  if (parts.length === 2 && parts[0].toLowerCase() === 'bearer') {
+    return parts[1].trim();
+  }
+  return '';
+}
+
+function isTokenExpiredError(payload, statusCode) {
+  if (statusCode === 401) return true;
+  const err = payload && payload.error ? payload.error : null;
+  if (!err) return false;
+  if (Number(err.code) === 190 || Number(err.error_subcode) === 463 || Number(err.error_subcode) === 467) {
+    return true;
+  }
+  const msg = String(err.message || '').toLowerCase();
+  return msg.includes('expired') || msg.includes('invalidated');
+}
+
+function getSearchTermsForCategory(category) {
+  const map = {
+    'Problem Solvers': 'problem solver, back pain, posture, pain relief, cleaning hack',
+    'Impulse Gadgets': 'gadget, viral gadget, mini projector, magnetic, led',
+    'Beauty & Health': 'beauty, skincare, makeup, health, massager, hair',
+    'Home & Kitchen': 'kitchen, air fryer, blender, home, decor, cleaning',
+    'Pet & Baby': 'pet, dog, cat, baby, kids',
+    'Fitness & Car': 'fitness, gym, yoga, car, car mount, vacuum',
+    'Fashion & Tech': 'jewelry, necklace, watch, fashion, phone, gadget, tech',
+    'All Categories': 'gadget, viral product, trending',
+  };
+  return map[category] || 'gadget, viral product, trending';
+}
+
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
@@ -280,6 +321,8 @@ app.use('/api', (req, res, next) => {
   const publicApiPaths = [
     '/health',
     '/auth/session',
+    '/meta-ads',
+    '/winning-products',
     '/shopify/auth',
     '/shopify/callback',
     '/cron/refresh-tokens',
@@ -576,6 +619,74 @@ app.post('/api/empire/import', (req, res) => {
 });
 
 app.get('/api/winning-products', async (req, res) => {
+  const hasCountry = Boolean(req.query && req.query.country);
+  const hasCategory = Boolean(req.query && req.query.category);
+
+  if (hasCountry || hasCategory) {
+    try {
+      const token = extractBearerToken(req) || SYSTEM_TOKEN;
+      if (!token) {
+        return res.status(200).json({ products: [] });
+      }
+
+      const country = String((req.query && req.query.country) || 'US').trim().toUpperCase() || 'US';
+      const category = String((req.query && req.query.category) || 'All Categories').trim() || 'All Categories';
+      const searchTerms = getSearchTermsForCategory(category);
+
+      const response = await axios.get(`https://graph.facebook.com/${META_GRAPH_VERSION}/ads_archive`, {
+        params: {
+          access_token: token,
+          ad_reached_countries: JSON.stringify([country]),
+          search_terms: searchTerms,
+          ad_active_status: 'ACTIVE',
+          limit: 20,
+          fields: 'id,page_name,ad_creative_bodies,ad_creative_link_titles,ad_snapshot_url,ad_delivery_start_time',
+        },
+      });
+
+      const rawList = Array.isArray(response.data?.data) ? response.data.data : [];
+      const products = rawList
+        .map((item, idx) => {
+          const bodies = Array.isArray(item.ad_creative_bodies) ? item.ad_creative_bodies : [];
+          const titles = Array.isArray(item.ad_creative_link_titles) ? item.ad_creative_link_titles : [];
+          const headline = String(titles[0] || bodies[0] || item.page_name || 'Winning Product').slice(0, 120);
+          let winningScore = 85;
+          if (item.ad_delivery_start_time) {
+            const parsed = Date.parse(item.ad_delivery_start_time);
+            if (!Number.isNaN(parsed)) {
+              const daysOld = (Date.now() - parsed) / (1000 * 60 * 60 * 24);
+              if (daysOld >= 14) winningScore = 95;
+            }
+          }
+          return {
+            id: item.id || `win-live-${idx}`,
+            title: headline,
+            headline,
+            advertiser: item.page_name || 'Meta Advertiser',
+            advertiserName: item.page_name || 'Meta Advertiser',
+            category,
+            country,
+            winningScore,
+            price: '',
+            photo: '',
+            isDemo: false,
+            adLink: item.ad_snapshot_url || 'https://www.facebook.com/ads/library/',
+          };
+        })
+        .sort((a, b) => b.winningScore - a.winningScore)
+        .slice(0, 8);
+
+      return res.status(200).json({ products });
+    } catch (err) {
+      const payload = err && err.response ? err.response.data : null;
+      const statusCode = err && err.response ? err.response.status : 0;
+      if (isTokenExpiredError(payload, statusCode)) {
+        return res.status(200).json({ products: [], error: 'TOKEN_EXPIRED' });
+      }
+      return res.status(200).json({ products: [], error: 'META_API_ERROR' });
+    }
+  }
+
   const userDoc = await resolveActiveUser(req.userPayload);
   const quota = await checkAndIncrementQuota(userDoc, 'winning_products');
   if (!quota.allowed) return res.status(403).json({ error: quota.reason, quota });
@@ -849,7 +960,9 @@ async function generateElevenLabsVoiceBase64(text, voiceId) {
 app.get('/api/health', async (_req, res) => {
   await ensureMongoConnected();
   res.json({
+    ok: true,
     status: 'ok',
+    hasSystemToken: Boolean(SYSTEM_TOKEN),
     service: 'AdPulse AI Backend',
     runtime: 'vercel-serverless',
     dbMode: mongoose.connection.readyState === 1 ? 'mongodb' : 'memory-fallback',
@@ -878,7 +991,7 @@ app.get('/api/cron/refresh-tokens', async (req, res) => {
 });
 
 app.post('/api/auth/session', async (req, res) => {
-  const { shopDomain, email } = req.body || {};
+  const { shopDomain, email, plan } = req.body || {};
   let user = memoryStore.user;
   const conn = await ensureMongoConnected();
   if (conn && mongoose.connection.readyState === 1) {
@@ -889,6 +1002,7 @@ app.post('/api/auth/session', async (req, res) => {
         dbUser = await User.create({
           shopDomain: shopDomain || process.env.DEFAULT_SHOP_DOMAIN || 'demo-store.myshopify.com',
           email: email || 'owner@adpulse.ai',
+          plan: plan && PLANS[plan] ? plan : 'TRIAL',
           tiktokAccessToken: process.env.TIKTOK_ACCESS_TOKEN,
           tiktokRefreshToken: process.env.TIKTOK_REFRESH_TOKEN,
           tiktokAdvertiserId: process.env.TIKTOK_ADVERTISER_ID,
@@ -901,10 +1015,11 @@ app.post('/api/auth/session', async (req, res) => {
       user = memoryStore.user;
     }
   }
+  const activePlan = plan && PLANS[plan] ? plan : user?.plan || 'TRIAL';
   const payload = {
     userId: user?._id?.toString() || 'local-dev-user',
     shopDomain: user?.shopDomain || shopDomain || 'demo-store.myshopify.com',
-    plan: user?.plan || 'TRIAL',
+    plan: activePlan,
   };
   const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
   res.json({ token, user: { ...payload, trialEndsAt: user?.trialEndsAt || new Date(Date.now() + 3 * 86400000), plans: PLANS } });
@@ -1108,6 +1223,58 @@ app.post('/api/ai-ads/generate', async (req, res) => {
   }
 
   return res.json({ product, language: lang, country, headline, caption, creativeIdea });
+});
+
+app.get('/api/meta-ads', async (req, res) => {
+  try {
+    const token = extractBearerToken(req) || SYSTEM_TOKEN;
+    if (!token) {
+      return res.status(200).json({ ads: [] });
+    }
+
+    const q = String((req.query && req.query.q) || 'gadget').trim() || 'gadget';
+    const country = String((req.query && req.query.country) || 'US').trim().toUpperCase() || 'US';
+    const category = String((req.query && req.query.category) || 'All Categories').trim() || 'All Categories';
+
+    const response = await axios.get(`https://graph.facebook.com/${META_GRAPH_VERSION}/ads_archive`, {
+      params: {
+        access_token: token,
+        ad_reached_countries: JSON.stringify([country]),
+        search_terms: q,
+        ad_active_status: 'ACTIVE',
+        fields: 'id,page_name,ad_creative_bodies,ad_creative_link_titles,ad_snapshot_url',
+        limit: 12,
+      },
+    });
+
+    const rawList = Array.isArray(response.data?.data) ? response.data.data : [];
+    const ads = rawList.map((item, idx) => {
+      const bodies = Array.isArray(item.ad_creative_bodies) ? item.ad_creative_bodies : [];
+      const titles = Array.isArray(item.ad_creative_link_titles) ? item.ad_creative_link_titles : [];
+      const headline = String(titles[0] || bodies[0] || item.page_name || 'Meta Ad').slice(0, 120);
+      return {
+        id: item.id || `meta-live-${idx}`,
+        headline,
+        advertiserName: item.page_name || 'Meta Advertiser',
+        category,
+        country,
+        winningScore: 88,
+        price: '',
+        photo: '',
+        isDemo: false,
+        adLink: item.ad_snapshot_url || 'https://www.facebook.com/ads/library/',
+      };
+    });
+
+    return res.status(200).json({ ads });
+  } catch (err) {
+    const payload = err && err.response ? err.response.data : null;
+    const statusCode = err && err.response ? err.response.status : 0;
+    if (isTokenExpiredError(payload, statusCode)) {
+      return res.status(200).json({ ads: [], error: 'TOKEN_EXPIRED' });
+    }
+    return res.status(200).json({ ads: [], error: 'META_API_ERROR' });
+  }
 });
 
 module.exports = app;
